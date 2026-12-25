@@ -15,7 +15,7 @@
 Apple Silicon Mac, 메모리 16GB, 빈 디스크 32GB, [uv](https://docs.astral.sh/uv/)가 필요합니다.
 
 ```bash
-uvx --from git+https://github.com/sciencemj/dotori dotori
+uvx dotori
 ```
 
 처음 한 번 모델을 받습니다(31GB, `~/.cache/huggingface`). 그다음부터는 몇 초 안에 켜집니다.

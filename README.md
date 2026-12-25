@@ -15,7 +15,7 @@ experts in every layer. This engine leaves the experts on the SSD and keeps only
 You need a Mac with Apple Silicon, 16 GB of memory, 32 GB of free disk space and [uv](https://docs.astral.sh/uv/).
 
 ```bash
-uvx --from git+https://github.com/sciencemj/dotori dotori
+uvx dotori
 ```
 
 The first start downloads the model (31 GB, into `~/.cache/huggingface`). After that it is ready in a few seconds.
@@ -28,7 +28,7 @@ dotori serve                      # a server with an OpenAI-style API, see below
 dotori settings                   # a screen to change the settings for good
 ```
 
-From Python (`uv add git+https://github.com/sciencemj/dotori`):
+From Python (`uv add dotori`):
 
 ```python
 from mlx_lm.utils import load_tokenizer
