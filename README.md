@@ -1,4 +1,6 @@
-# dotori
+<p align="center"><img src="https://raw.githubusercontent.com/sciencemj/dotori/main/assets/acorn.svg" width="160" height="160" alt="A pixel-art acorn"></p>
+
+<h1 align="center">dotori</h1>
 
 *Dotori* (도토리) is Korean for acorn. A squirrel buries its acorns and digs up only the ones it needs; this engine does
 that with the experts of a large model. **D**isk-**O**ffloaded **T**ransformer, **O**n-demand **R**outed **I**nference.
@@ -9,6 +11,8 @@ Run **Qwen4-35B-A3B** on an Apple Silicon Mac in **about 6.5 GB of memory**, at 
 
 In 4 bits the model is 31 GB, too big for the memory of most Macs. But for each token it uses only 8 of the 256
 experts in every layer. This engine leaves the experts on the SSD and keeps only those used last in memory.
+
+![Two bars, one block for each GB. On the SSD: the whole model, 31 GB, of which 18 GB are its 10,240 experts. In memory, for a short question: 6.5 of the Mac's 16 GB, of which 4.5 GB are the 2,543 experts used last.](https://raw.githubusercontent.com/sciencemj/dotori/main/assets/memory.en.svg)
 
 ## Try it
 
@@ -99,6 +103,10 @@ Measured on one Mac: M5, 16 GB, on power, MLX 0.32.5. Other chips and slower SSD
 
 The two long prompts were measured while the screen kept the GPU busy, which costs about a sixth of the speed.
 
+The pool of experts always has the same size. What grows with the length of the text is the rest, and only slowly:
+
+![Four bars on a scale of 16 GB, the memory of the Mac. Most memory used: short questions 6.5 GB, after a prompt of 2,600 tokens 7.2 GB, after a prompt of 16,000 tokens 7.6 GB, server with 12,000 tokens and then a second question 7.7 GB. In each, 4.5 GB are the pool of experts.](https://raw.githubusercontent.com/sciencemj/dotori/main/assets/situations.en.svg)
+
 To measure your own Mac, clone this repository and run:
 
 ```bash
@@ -111,6 +119,11 @@ Results from other Macs are welcome as an issue.
 
 ## How it works
 
+The model has 40 layers with 256 experts each. A token uses 8 in every layer, and most of those were used a short time
+ago, so they are still in memory:
+
+![A field of 10,240 dots, one for each expert: 40 layers down, 256 experts across. All are on the SSD, 18 GB. The 2,543 used last are lit, they are in memory too, 4.5 GB. The brightest are the 8 in every layer that this token uses.](https://raw.githubusercontent.com/sciencemj/dotori/main/assets/experts.en.svg)
+
 The GPU has to stop at each of the 40 layers to say which experts it needs. These things keep that short:
 
 - **A pool of 4.5 GB** holds the 2,543 experts used last, out of 10,240. Most of what a token needs is there.
@@ -122,6 +135,21 @@ The GPU has to stop at each of the 40 layers to say which experts it needs. Thes
 - **A steady clock.** macOS slows the GPU down in the tiny gaps between two layers. A helper thread keeps it busy with
   a very small task. That makes answers about a fifth faster and takes about twice the energy, so it rests on battery.
   `Engine(folder, fast_gpu=False)` turns it off.
+
+This is how they play together in one layer, here when 2 of its 8 experts are not in the pool:
+
+![Time lines of the GPU, the pool and the SSD while layer 12 runs, with the five steps that are listed below.](https://raw.githubusercontent.com/sciencemj/dotori/main/assets/layer.en.svg)
+
+1. The GPU works through layer 12 until its 8 experts are chosen.
+2. The engine looks for them in the pool. The SSD starts to read the 2 that are missing.
+3. Meanwhile the GPU does what does not need them: the shared expert, which every token uses, and a guess of what
+   layer 13 will choose.
+4. What the pool lacks of the guess is read as well, behind the 2 that are needed now.
+5. As soon as those 2 are there, the 8 experts run and layer 13 begins. The guess may still be on its way.
+
+If nothing is missing, the GPU goes straight on, and the guess is looked at while it works on the next layer. A long
+prompt is read up to 2,048 tokens at a time. That takes nearly every expert, so the whole next layer is read while the
+GPU works on this one.
 
 The SSD is only read, never written to.
 
