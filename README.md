@@ -5,7 +5,7 @@ that with the experts of a large model. **D**isk-**O**ffloaded **T**ransformer, 
 
 Run **Qwen4-35B-A3B** on an Apple Silicon Mac in **about 6.5 GB of memory**, at 20 to 25 tokens a second.
 
-[한국어](README.ko.md) · [Model on Hugging Face](https://huggingface.co/sciencemj/Qwen4-35B-A3B-4bit-on-ssd)
+[한국어](https://github.com/sciencemj/dotori/blob/main/README.ko.md) · [Model on Hugging Face](https://huggingface.co/sciencemj/Qwen4-35B-A3B-4bit-on-ssd)
 
 In 4 bits the model is 31 GB, too big for the memory of most Macs. But for each token it uses only 8 of the 256
 experts in every layer. This engine leaves the experts on the SSD and keeps only those used last in memory.
@@ -140,4 +140,4 @@ mlx-lm to the last bit. The engine normally joins some multiplications to be fas
 - Apple's [MLX](https://github.com/ml-explore/mlx) and [mlx-lm](https://github.com/ml-explore/mlx-lm)
 - [LocalMaxxer](https://github.com/LocalMaxxer/LocalMaxxer), which gave the idea to stream experts from the SSD
 
-The code is under the [MIT licence](LICENSE); the model is under Apache 2.0. This is not an official Qwen project.
+The code is under the [MIT licence](https://github.com/sciencemj/dotori/blob/main/LICENSE); the model is under Apache 2.0. This is not an official Qwen project.
