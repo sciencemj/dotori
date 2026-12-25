@@ -1,7 +1,6 @@
 """Talk to Qwen4-35B-A3B in the terminal:   dotori ["a question" | serve | settings]"""
 
 import argparse
-import copy
 import os
 import platform
 import re
@@ -121,32 +120,28 @@ class Chat:
         self.read = so_far
 
         # A state cannot go back, and the thoughts of an answer are left out of the next prompt:
-        # so the answer goes on from a copy.
+        # so the answer goes on from a lent one.
         text = self.tokenizer.detokenizer
         text.reset()
         thinking, said, count, start = self.effort != "off", "", 0, time.perf_counter()
         print(GREY if thinking else "", end="", flush=True)
+        rules = [] if asked_in_chinese(self.messages) else [self.rule]
         try:
-            words = self.engine.stream(
-                whole[len(so_far) :],
-                copy.deepcopy(self.state),
-                self.limit,
-                self.pick,
-                [] if asked_in_chinese(self.messages) else [self.rule],
-            )
-            for token in words:
-                count += 1
-                if count == 1:
-                    start = time.perf_counter()
-                text.add_token(token)
-                new = text.last_segment
-                if thinking and "</think>" in new:
-                    before, _, new = new.partition("</think>")
-                    thinking = False
-                    print(f"{before}{PLAIN}\n", flush=True)
-                if not thinking:
-                    said += new
-                print(new, end="", flush=True)
+            with self.state.lend() as lent:
+                ids = whole[len(so_far) :]
+                for token in self.engine.stream(ids, lent, self.limit, self.pick, rules):
+                    count += 1
+                    if count == 1:
+                        start = time.perf_counter()
+                    text.add_token(token)
+                    new = text.last_segment
+                    if thinking and "</think>" in new:
+                        before, _, new = new.partition("</think>")
+                        thinking = False
+                        print(f"{before}{PLAIN}\n", flush=True)
+                    if not thinking:
+                        said += new
+                    print(new, end="", flush=True)
         except KeyboardInterrupt:
             pass
         text.finalize()
