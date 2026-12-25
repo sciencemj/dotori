@@ -107,7 +107,7 @@ class State:
     @contextmanager
     def lend(self) -> Iterator["State"]:
         """A state for an answer, which goes on from here and is then dropped. A copy would do too,
-        but MLX copies all keys and values once one of them is written: 1.3 GB after 56,000 tokens.
+        but MLX copies all keys and values once one of them is written: 0.7 GB after 56,000 tokens.
         They need no copy, since an answer only writes behind them: what is lent has them until it
         ends, and this state cannot be used meanwhile. What the answer wrote is not looked at (`n`
         and the number of blocks stay) and is written over later."""
