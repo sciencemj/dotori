@@ -1,5 +1,6 @@
 """The chat part of OpenAI's API over HTTP, for programs on this Mac:   dotori serve"""
 
+import base64
 import copy
 import hmac
 import json
@@ -20,6 +21,7 @@ from ipaddress import ip_address
 from typing import Any
 from urllib.parse import urlsplit
 
+from dotori import web
 from dotori.settings import THINK, sampling
 
 MODEL = "qwen4-35b-a3b"
@@ -74,7 +76,7 @@ def number(body: dict[str, Any], name: str, default: Any, low: float, high: floa
 
 
 def read_messages(given: Any) -> list[dict[str, Any]]:
-    """The messages as the chat template wants them."""
+    """The messages as the chat template wants them; `data` in a part is the file of a picture."""
     if not isinstance(given, list) or not given:
         raise Refusal(400, "messages must be a list with at least one message.", "messages")
     messages = []
@@ -87,17 +89,24 @@ def read_messages(given: Any) -> list[dict[str, Any]]:
             )
         content = m.get("content")
         if isinstance(content, list):
+            parts: list[dict[str, Any]] = []
             for part in content:
                 kind = part.get("type") if isinstance(part, dict) else None
-                if kind not in ("text", "refusal") or not isinstance(part.get(kind), str):
+                if kind == "image_url" and role == "user":
+                    parts.append({"type": "image", "data": read_picture(part, f"{at}.content")})
+                elif kind in ("text", "refusal") and isinstance(part.get(kind), str):
+                    parts.append({"type": "text", "text": part[kind]})
+                else:
                     raise Refusal(
                         400,
-                        f"This server reads only text, not parts of type {kind!r} (no pictures, "
-                        "sound or files).",
+                        f"This server reads text, and pictures of the user, not parts of type "
+                        f"{kind!r} here.",
                         f"{at}.content",
                     )
-            content = "".join(part[part["type"]] for part in content)
-        if not isinstance(content, str | None):
+            content = parts
+            if all(part["type"] == "text" for part in parts):
+                content = "".join(part["text"] for part in parts)
+        elif not isinstance(content, str | None):
             raise Refusal(400, "The content must be a text or a list of parts.", f"{at}.content")
         message = {"role": role, "content": content or ""}
         if role == "tool":
@@ -116,6 +125,70 @@ def read_messages(given: Any) -> list[dict[str, Any]]:
                 ) from None
         messages.append(message)
     return messages
+
+
+def read_picture(part: dict[str, Any], at: str) -> bytes | str:
+    """The file, or the web address it is to be got from."""
+    url = part["image_url"].get("url") if isinstance(part.get("image_url"), dict) else None
+    url = url if isinstance(url, str) else ""
+    if url.startswith(("http://", "https://")):
+        return url
+    head, _, data = url.partition(",")
+    if not head.startswith("data:image/") or not head.endswith(";base64"):
+        raise Refusal(400, "image_url.url must be data:image/jpeg;base64,... or a web address.", at)
+    try:
+        return base64.b64decode(data)
+    except ValueError:
+        raise Refusal(400, "The picture is not base64.", at) from None
+
+
+def get_pictures(messages: list[dict[str, Any]], allowed: bool) -> None:
+    """Puts the file in the place of each web address. One limit of size and time is for all, so a
+    request cannot send this Mac to any number of addresses."""
+    left, end = web.LARGEST, time.monotonic() + web.SECONDS
+    for i, message in enumerate(messages):
+        for part in message["content"] if isinstance(message["content"], list) else []:
+            if isinstance(url := part.get("data"), str):
+                at = f"messages[{i}].content"
+                if not allowed:
+                    raise Refusal(
+                        400,
+                        "This server gets nothing from the web unless web_pictures is on in its "
+                        "settings. Send the picture itself: data:image/jpeg;base64,...",
+                        at,
+                    )
+                try:
+                    part["data"] = web.get(url, left, end)
+                except ValueError as error:
+                    raise Refusal(400, f"{error}.", at) from None
+                left -= len(part["data"])
+
+
+def open_pictures(messages: list[dict[str, Any]], most: int) -> list[Any]:
+    """The pictures in the messages, which keep only a mark of each. Stops above `most` tokens."""
+    from dotori.pictures import Picture
+
+    found: list[Any] = []
+    for i, message in enumerate(messages):
+        for part in message["content"] if isinstance(message["content"], list) else []:
+            if part["type"] == "image":
+                try:
+                    found.append(Picture.open(part.pop("data")))
+                except ValueError as error:
+                    raise Refusal(400, f"{error}.", f"messages[{i}].content") from None
+            if (size := sum(map(len, found))) > most:
+                raise too_long(f"at least {size} tokens", most)
+    return found
+
+
+def too_long(size: str, most: int) -> Refusal:
+    return Refusal(
+        400,
+        f"The prompt has {size}; this server takes up to {most} tokens (max_prompt in its "
+        "settings).",
+        "messages",
+        "context_length_exceeded",
+    )
 
 
 def read_call(call: Any) -> dict[str, Any]:
@@ -235,7 +308,7 @@ class Split:
 class Job:
     """One answer to make."""
 
-    ids: list[int]
+    ids: list[Any]  # tokens, and `Spot`s of pictures
     limit: int
     pick: Callable[[Any], Any]
     thinking: bool
@@ -252,15 +325,22 @@ class Brain:
     """The engine, in a thread of its own: MLX wants its arrays used where they were made. That
     thread also makes one answer after the other."""
 
-    def __init__(self, engine: Callable[[], Any], tokenizer: Any, args: Any):
+    def __init__(
+        self,
+        engine: Callable[[], Any],
+        tokenizer: Any,
+        args: Any,
+        get_sight: Callable[[], None] = lambda: None,
+    ):
+        """`get_sight` is called when pictures come: it gets the weights they need."""
         from dotori.lm import no_stray_chinese
 
         self.thread = ThreadPoolExecutor(1)
         self.engine = self.thread.submit(engine).result()
-        self.tokenizer, self.args = tokenizer, args
+        self.tokenizer, self.args, self.get_sight = tokenizer, args, get_sight
         self.tokenizer_lock = threading.Lock()  # it is not made for several threads
         self.rule = no_stray_chinese(tokenizer.get_vocab())
-        self.kept: dict[tuple[int, ...], Any] = {}  # tokens: the state after them, last used last
+        self.kept: dict[tuple[Any, ...], Any] = {}  # tokens: the state after them, last used last
         self.closing = False
 
     def close(self) -> None:
@@ -273,6 +353,7 @@ class Brain:
         from mlx_lm.sample_utils import make_sampler
 
         from dotori.lm import asked_in_chinese
+        from dotori.pictures import place
 
         args, tokenizer = self.args, self.tokenizer
         if not isinstance(body, dict):
@@ -302,6 +383,14 @@ class Brain:
         temperature, top_p = sampling(args, thinking=effort != "off")
         temperature = number(body, "temperature", temperature, 0, 2)
         top_p = number(body, "top_p", top_p, 0, 1)
+        get_pictures(messages, args.web_pictures == "on")
+        with self.tokenizer_lock:  # one large picture after the other, too
+            shown = open_pictures(messages, args.max_prompt)
+        if shown:
+            try:
+                self.get_sight()
+            except ValueError as error:
+                raise Refusal(400, f"{error}.", "messages") from None
         with self.tokenizer_lock:
             text = tokenizer.apply_chat_template(
                 messages,
@@ -316,15 +405,14 @@ class Brain:
             short = len(text) <= 32 * args.max_prompt
             ids = tokenizer.encode(text, add_special_tokens=False) if short else []
             forced = tokenizer.encode(force, add_special_tokens=False) if force else []
+        if shown and short:
+            try:
+                ids = place(ids, shown, self.engine.picture_id)
+            except ValueError as error:
+                raise Refusal(400, f"{error}.", "messages") from None
         if not short or len(ids) > args.max_prompt:
             size = f"{len(ids)} tokens" if short else f"{len(text)} letters"
-            raise Refusal(
-                400,
-                f"The prompt has {size}; this server takes up to {args.max_prompt} tokens "
-                "(max_prompt in its settings).",
-                "messages",
-                "context_length_exceeded",
-            )
+            raise too_long(size, args.max_prompt)
         return Job(
             ids,
             min(args.max_tokens, *limits),
@@ -644,7 +732,7 @@ def serve(args: Any) -> None:
     """Runs until Ctrl-C."""
     from mlx_lm.utils import load_tokenizer
 
-    from dotori.cli import model_folder
+    from dotori.cli import get_sight, model_folder
     from dotori.engine import Engine
 
     if not ip_address(args.host).is_loopback and not args.api_key:
@@ -659,6 +747,7 @@ def serve(args: Any) -> None:
         lambda: Engine(folder, args.pool_gb, fast_gpu=args.fast_gpu == "on"),
         load_tokenizer(folder),
         args,
+        lambda: get_sight(args, folder),
     )
     key = "your API key" if args.api_key else "any API key"
     print(f"Ready: base URL http://{args.host}:{args.port}/v1, {key}. Ctrl-C ends.", flush=True)

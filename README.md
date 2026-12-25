@@ -32,7 +32,20 @@ dotori serve                      # a server with an OpenAI-style API, see below
 dotori settings                   # a screen to change the settings for good
 ```
 
-From Python (`uv add dotori`):
+### Pictures
+
+```bash
+uvx "dotori[pictures]" --picture receipt.jpg "What was the most expensive?"
+```
+
+In a conversation write `/picture receipt.jpg What was the most expensive?`; a file can be dropped on the terminal for
+its name, and a web address (`https://...`) works in its place. The first picture downloads 0.9 GB more. JPEG, PNG, WebP,
+HEIC (photos of an iPhone) and GIF work, of a GIF the first image. A picture takes up to 2,048 tokens: larger ones than
+about 1,440 x 1,440 pixels are made smaller first.
+
+### From Python
+
+`uv add dotori`:
 
 ```python
 from mlx_lm.utils import load_tokenizer
@@ -46,6 +59,8 @@ for token in engine.stream(ids):  # the likeliest words; `pick=` takes a sampler
     print(tokenizer.decode([token]), end="", flush=True)
 engine.close()
 ```
+
+`dotori.pictures` shows at its top how a picture gets into `ids`.
 
 ## A server for your programs
 
@@ -69,7 +84,11 @@ for chunk in client.chat.completions.create(model="qwen4-35b-a3b", messages=ques
 - **What it can do:** `GET /v1/models` and `POST /v1/chat/completions`, also with `stream`, `tools`, `tool_choice`, `stop`,
   `temperature`, `top_p`, `max_tokens` and `reasoning_effort` (`none`, `low`, `high`, `xhigh`; `minimal` counts as `low`,
   `medium` as `high`, `max` as `xhigh`). The model's thoughts come apart from the answer, in `reasoning_content`.
-- **What it refuses:** pictures, `n` above 1, `response_format` (JSON mode), penalties and `logprobs`.
+- **Pictures,** with `dotori[pictures]`: as `image_url` parts of the user that hold the file itself
+  (`data:image/jpeg;base64,...`), in requests of up to 16 MB. Web addresses are refused unless you set `web_pictures` to
+  `on`: then whoever may use the server decides which addresses this Mac visits. It never visits those of your own
+  network, and the pictures of a request may have 32 MB and take 60 seconds together.
+- **What it refuses:** videos, sound, `n` above 1, `response_format` (JSON mode), penalties and `logprobs`.
 - **How it chooses words:** as Qwen recommends, with temperature 1.0 and `top_p` 0.95, or 0.7 and 0.8 when it does not
   think. What a request or your settings say goes first.
 - **No stray Chinese.** Qwen slips single Chinese words into answers in other languages. Here Chinese or Japanese may
@@ -78,7 +97,8 @@ for chunk in client.chat.completions.create(model="qwen4-35b-a3b", messages=ques
   Bits of English slip in as often as before: in about a third of the Korean answers.
 - **One answer at a time.** Up to 8 more requests wait. A program that closes its connection stops its answer.
 - **Long conversations stay quick.** What was read of the last ones is kept, so only what is new is read. A prompt may have
-  up to 16,000 tokens (`max_prompt`); an answer is cut at `max_tokens` of the settings, even if a request asks for more.
+  up to 56,000 tokens (`max_prompt`), which keeps all within 10 GB of memory; an answer is cut at `max_tokens` of the
+  settings, even if a request asks for more.
 - **Only this Mac can reach it,** and web pages cannot. For other machines set `host` and an `api_key`; the connection is
   not encrypted.
 
@@ -100,12 +120,18 @@ Measured on one Mac: M5, 16 GB, on power, MLX 0.32.5. Other chips and slower SSD
 | after a prompt of 2,600 tokens (read in 6.5 s) | 17 tokens/s | 7.2 GB |
 | after a prompt of 16,000 tokens (read in 36 s) | 18 tokens/s | 7.6 GB |
 | server, 12,000 tokens and then a second question | 18 tokens/s | 7.7 GB |
+| a picture of 1,000 x 700 (first word after 3.6 s) | 21 tokens/s | 6.7 GB |
+| server, 13,900 tokens, the largest picture and then a second question | 21 tokens/s | 7.7 GB |
+| after a prompt of 48,000 tokens (read in 2 min 27 s) | 13 tokens/s | 8.9 GB |
+| server at its limit of 56,000 tokens, with the largest picture and a second question | 17 tokens/s | 9.5 GB |
 
-The two long prompts were measured while the screen kept the GPU busy, which costs about a sixth of the speed.
+The prompts of 2,600 and 16,000 tokens were measured while the screen kept the GPU busy, which costs about a sixth of
+the speed. The rows with pictures and with 48,000 tokens or more are from MLX 0.33.0, the latter with other programs
+open.
 
 The pool of experts always has the same size. What grows with the length of the text is the rest, and only slowly:
 
-![Four bars on a scale of 16 GB, the memory of the Mac. Most memory used: short questions 6.5 GB, after a prompt of 2,600 tokens 7.2 GB, after a prompt of 16,000 tokens 7.6 GB, server with 12,000 tokens and then a second question 7.7 GB. In each, 4.5 GB are the pool of experts.](https://raw.githubusercontent.com/sciencemj/dotori/main/assets/situations.en.svg)
+![Four bars on a scale of 16 GB, the memory of the Mac. Most memory used: short questions 6.5 GB, after a prompt of 2,600 tokens 7.2 GB, after a prompt of 16,000 tokens 7.6 GB, server at its limit of 56,000 tokens 9.5 GB. In each, 4.5 GB are the pool of experts.](https://raw.githubusercontent.com/sciencemj/dotori/main/assets/situations.en.svg)
 
 To measure your own Mac, clone this repository and run:
 
@@ -151,6 +177,9 @@ If nothing is missing, the GPU goes straight on, and the guess is looked at whil
 prompt is read up to 2,048 tokens at a time. That takes nearly every expert, so the whole next layer is read while the
 GPU works on this one.
 
+Pictures are seen by a part of the model of its own, 0.9 GB. It is read one layer at a time, just when a picture comes,
+so it needs 0.4 GB for a million pixels instead of 1.6 and nothing afterwards.
+
 The SSD is only read, never written to.
 
 The answers are those of the 4-bit model: with the same order of operations, all 108 checked steps were equal to Apple's
@@ -158,9 +187,10 @@ mlx-lm to the last bit. The engine normally joins some multiplications to be fas
 
 ## What it cannot do yet
 
-- Pictures, and drafting several words at once (MTP). The weights for both are in the model repository already.
+- Drafting several words at once (MTP). The weights for it are in the model repository already.
+- Videos.
 - More than one answer at a time.
-- Prompts above 16,000 tokens were not tried. Memory grows with the length.
+- Prompts above 56,000 tokens, on a Mac with 16 GB: at 80,000 it took 10.5 GB and wrote only 1 token/s.
 
 ## Thanks
 

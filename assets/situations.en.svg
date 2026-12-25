@@ -64,9 +64,9 @@
 <path fill="#241c17" d="M719 146h2v24h-2z"/>
 <path fill="#241c17" d="M746 146h2v24h-2z"/>
 <text x="808" y="163" fill="#fbf1e3" font-size="15" text-anchor="end" font-weight="600">7.6 GB</text>
-<text x="32" y="201" fill="#fbf1e3" font-size="15">server, after 12,000 tokens</text>
+<text x="32" y="201" fill="#fbf1e3" font-size="15">server, at its limit of 56,000</text>
 <path fill="#43362e" d="M316 184h432v24h-432z"/>
-<path fill="#a5917f" d="M316 184h207.9v24h-207.9z"/>
+<path fill="#a5917f" d="M316 184h256.5v24h-256.5z"/>
 <path fill="#cf8233" d="M316 184h121.5v24h-121.5z"/>
 <path fill="#241c17" d="M341 184h2v24h-2z"/>
 <path fill="#241c17" d="M368 184h2v24h-2z"/>
@@ -84,7 +84,7 @@
 <path fill="#241c17" d="M692 184h2v24h-2z"/>
 <path fill="#241c17" d="M719 184h2v24h-2z"/>
 <path fill="#241c17" d="M746 184h2v24h-2z"/>
-<text x="808" y="201" fill="#fbf1e3" font-size="15" text-anchor="end" font-weight="600">7.7 GB</text>
+<text x="808" y="201" fill="#fbf1e3" font-size="15" text-anchor="end" font-weight="600">9.5 GB</text>
 <path fill="#cf8233" d="M32 235h12v12h-12z"/><text x="52" y="246" fill="#c9b8a6" font-size="14">pool of experts, 4.5 GB</text>
 <path fill="#a5917f" d="M232 235h12v12h-12z"/><text x="252" y="246" fill="#c9b8a6" font-size="14">everything else</text>
 <path fill="#43362e" d="M382 235h12v12h-12z"/><text x="402" y="246" fill="#c9b8a6" font-size="14">left for macOS and other programs</text>

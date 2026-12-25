@@ -33,6 +33,13 @@ GROUPS = {
             low=2,
             high=18,
         ),
+        "max_prompt": Setting(
+            56000,
+            "longest prompt in tokens, with all of the conversation. The default keeps the whole "
+            "program within 10 GB; 1,000 tokens more or less change that by about 42 MB",
+            low=256,
+            high=10**6,
+        ),
         "fast_gpu": Setting(
             "on",
             "keep the GPU at full speed: answers come about a fifth faster and take about twice "
@@ -66,12 +73,11 @@ GROUPS = {
         ),
         "port": Setting(8435, "port to listen on", low=1, high=65535),
         "api_key": Setting("", "clients must send this key; without one, every program here may"),
-        "max_prompt": Setting(
-            16000,
-            "longest prompt in tokens. 1,000 tokens take about 24 MB, twice while answering; "
-            "more than 16,000 were not tried",
-            low=256,
-            high=10**6,
+        "web_pictures": Setting(
+            "off",
+            "get the pictures whose web address a request names. Then whoever may use the server "
+            "decides which public addresses this Mac visits",
+            ("off", "on"),
         ),
     },
 }

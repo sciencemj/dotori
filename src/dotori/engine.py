@@ -34,6 +34,7 @@ import mlx.core as mx
 import numpy as np
 
 from dotori.model import Qwen4, State, groups, multipliers
+from dotori.pictures import Picture, Spot, positions, see
 
 THREADS = 8
 DESK = 128  # from this many tokens at once, a layer's experts are laid out in order (see Pool.desk)
@@ -367,6 +368,10 @@ class Engine:
         # by default MLX keeps every buffer it ever used
         self.cache_limit = mx.set_cache_limit(int(256e6))
         self.model = m = Qwen4(config, weights)
+        # what the part that sees needs; it is only in memory while it looks at a picture
+        self.sight = (folder / "vision.safetensors", config.get("vision_config"))
+        self.picture_id = config.get("image_token_id")
+        self.seen: dict[Picture, mx.array] = {}  # a picture of which only the start was read
         self.pool = Pool(
             folder / "experts.bin",
             m.layers,
@@ -408,14 +413,15 @@ class Engine:
 
     def stream(
         self,
-        ids: list[int],
+        ids: Sequence[int | Spot],
         state: State | None = None,
         count: int = 1 << 20,
         pick: Callable[[mx.array], mx.array] | None = None,
         processors: Sequence[Callable[[mx.array, mx.array], mx.array]] = (),
     ) -> Iterator[int]:
         """The words after `ids`, one token at a time, up to `count` or the model's end mark (which
-        is not given). `state` holds what was said before `ids`; give the same one again to go on.
+        is not given). `ids` may hold pictures, see `pictures.place`; the last one is a word.
+        `state` holds what was said before `ids`; give the same one again to go on.
         `pick` chooses a token from the log-probabilities (1, words), such as mlx_lm's make_sampler;
         without it the likeliest one is taken. `processors` change the logits (1, words) before
         that, given the tokens from `ids` on, such as mlx_lm's make_logits_processors."""
@@ -423,7 +429,7 @@ class Engine:
         with self.keeper or nullcontext():
             for i in range(0, len(ids) - 1, self.step):
                 self.read(ids[i : min(i + self.step, len(ids) - 1)], state, answer=False)
-            token, seen = ids[-1], list(ids)
+            token, seen = ids[-1], self.numbers(ids)
             for _ in range(count):
                 out = self.read([token], state)
                 assert out is not None
@@ -439,13 +445,48 @@ class Engine:
                 seen.append(token)
                 yield token
 
-    def read(self, tokens: list[int], state: State, answer: bool = True) -> mx.array | None:
+    def numbers(self, tokens: Sequence[int | Spot]) -> list[int]:
+        """The tokens as the vocabulary has them: all of a picture are the same."""
+        return [self.picture_id if isinstance(t, Spot) else t for t in tokens]
+
+    def show(self, tokens: Sequence[int | Spot], h: mx.array) -> mx.array:
+        """Puts what is seen in the pictures where their tokens are."""
+        spots: dict[Picture, list[tuple[int, int]]] = {}
+        for i, token in enumerate(tokens):
+            if isinstance(token, Spot):
+                spots.setdefault(token.picture, []).append((i, token.at))
+        path, config = self.sight
+        if config is None or self.picture_id is None:
+            raise ValueError("this model cannot see pictures")
+        for picture, pairs in spots.items():
+            if (seen := self.seen.get(picture)) is None:
+                seen = see(path, config, picture)
+            where, at = mx.array(pairs).T
+            h[:, where] = seen[at].astype(h.dtype)
+            self.seen = {} if pairs[-1][1] + 1 == len(picture) else {picture: seen}
+        return h
+
+    def read(
+        self, tokens: Sequence[int | Spot], state: State, answer: bool = True
+    ) -> mx.array | None:
         """Take in some tokens; returns (1, 1, words): how likely each word is to come next."""
         m, one, S = self.model, len(tokens) == 1, len(tokens)
         do = self.fast if one else self.plain
-        words = self.words.start(groups(tokens, state.last, m.eos, self.odd, self.sizes))
-        h = self.embed.start(np.array(tokens)[:, None])()
-        carry, at, later = [mx.tile(h, (1, 1, m.streams))], mx.array(state.n), None
+        numbers, at, places = self.numbers(tokens), mx.array(state.at), state.places
+        shown = any(isinstance(t, Spot) for t in tokens)
+        words = self.words.start(groups(numbers, state.last, m.eos, self.odd, self.sizes))
+        h = self.embed.start(np.array(numbers)[:, None])()
+        if shown:
+            h = self.show(tokens, h)
+        if shown or places is not None:
+            new, state.at = positions(tokens, state.at)
+            if places is None:
+                places = np.tile(np.arange(state.n, dtype=np.int32), (3, 1))
+            state.places = places = np.concatenate([places, new], axis=1)
+            at = mx.array(new) if shown else at
+        else:
+            state.at += S
+        carry, later = [mx.tile(h, (1, 1, m.streams))], None
         for i, L in enumerate(m.L):
             if i == m.words_at:
                 tail = (
@@ -458,7 +499,9 @@ class Engine:
             if m.attention[i]:
                 *asked, open_, h, back = do["look"](carry, L, at)
                 s = state.layers.setdefault(i, [None, None, None, None, 0])
-                out = do["attend"](L, after, m.recall(L, s, state.n, *asked), open_, h, back)
+                out = do["attend"](
+                    L, after, m.recall(L, s, state.n, *asked, places), open_, h, back
+                )
                 also = [a for a in s[:4] if a is not None]
             else:
                 if s is None:
@@ -483,7 +526,7 @@ class Engine:
                 carry = [h, back, shared, x, share, slots, *self.pool.arrays]
             else:
                 carry = [h, back, shared, self.many(i, x, share, chosen)]
-        state.n, state.last = state.n + S, [*state.last, *tokens][-2:]
+        state.n, state.last = state.n + S, [*state.last, *numbers][-2:]
         if answer:
             return do["say"](m.end, carry)
         mx.eval(carry)
