@@ -193,9 +193,7 @@ def test_a_model_without_that_part_says_so(seeing: Engine, tmp_path: Path):
         seeing.read(ids, seeing.state())
 
 
-def test_the_terminal_goes_on_after_a_picture(
-    seeing: Engine, tmp_path: Path, capsys: pytest.CaptureFixture[str]
-):
+def test_the_terminal_goes_on_after_a_picture(seeing: Engine, tmp_path: Path):
     class Tokenizer:
         detokenizer = SimpleNamespace(
             reset=lambda: None, add_token=lambda t: None, finalize=lambda: None, last_segment="a"
@@ -211,23 +209,24 @@ def test_the_terminal_goes_on_after_a_picture(
     file = tmp_path / "a photo.png"
     file.write_bytes(photo(320, 256))
     chat = Chat.__new__(Chat)
-    chat.args, chat.folder, chat.engine = SimpleNamespace(model="", context=90), tmp_path, seeing
-    chat.tokenizer, chat.rule, chat.effort, chat.limit = Tokenizer(), None, "off", 2
+    chat.args = SimpleNamespace(model="", context=90, max_tokens=2)
+    chat.folder, chat.engine = tmp_path, seeing
+    chat.tokenizer, chat.effort = Tokenizer(), "off"
     chat.pick, chat.messages, chat.read, chat.state = None, [], [], seeing.state()
     chat.rule = lambda tokens, logits: logits
     seeing.ends = set()
-    chat.ask([str(file)], "What is it?")
+    list(chat.ask([str(file)], "What is it?"))
     assert chat.state.n == 82 and chat.state.at == 12
-    chat.ask([], "And now?")
+    list(chat.ask([], "And now?"))
     assert chat.state.n == 86 and chat.messages[-1]["content"] == "aaa"
     with pytest.raises(ValueError, match="can be read"):
-        chat.ask([str(tmp_path / "config.json")], "What is it?")
+        list(chat.ask([str(tmp_path / "config.json")], "What is it?"))
     chat.args.context = 91  # the next question makes 91: no room for an answer
     with pytest.raises(ValueError, match="has 91 tokens; .* room for 91"):
-        chat.ask([], "And then?")
+        list(chat.ask([], "And then?"))
     assert len(chat.messages) == 4 and chat.state.n == 86
     chat.args.context = 92
-    chat.ask([], "And then?")
+    list(chat.ask([], "And then?"))
     assert len(chat.messages) == 6 and chat.messages[-1]["content"] == "aa"  # one word less
 
 
