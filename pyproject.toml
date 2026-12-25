@@ -10,6 +10,9 @@ keywords = ["llm", "mlx", "mixture-of-experts", "apple-silicon", "qwen", "infere
 classifiers = ["Operating System :: MacOS :: MacOS X", "Environment :: GPU", "Topic :: Scientific/Engineering :: Artificial Intelligence"]
 dependencies = ["mlx>=0.32.5", "mlx-lm>=0.32.2", "numpy>=2", "huggingface-hub>=1"]
 
+[project.optional-dependencies]
+pictures = ["pillow>=11"]
+
 [project.urls]
 Repository = "https://github.com/sciencemj/dotori"
 Model = "https://huggingface.co/sciencemj/Qwen4-35B-A3B-4bit-on-ssd"
@@ -18,7 +21,9 @@ Model = "https://huggingface.co/sciencemj/Qwen4-35B-A3B-4bit-on-ssd"
 dotori = "dotori.cli:main"
 
 [dependency-groups]
-dev = ["pytest>=9", "ruff>=0.14"]
+dev = ["pytest>=9", "ruff>=0.14", "pillow>=11"]
+# Another program for this model, to compare with: uv run --group compare pytest
+compare = ["mlx-vlm>=0.8.3"]
 
 [build-system]
 requires = ["uv_build>=0.9,<1"]

@@ -91,6 +91,8 @@ class State:
 
     def __init__(self, eos: int):
         self.n = 0  # tokens read
+        self.at = 0  # position of the next one: a picture takes fewer of them than it has tokens
+        self.places: np.ndarray | None = None  # with pictures: positions (3, tokens) of all so far
         self.last = [eos, eos]
         # recurrent: tail of the convolution, memory; attention: see `recall`
         self.layers: dict[int, list[Any]] = {}
@@ -130,6 +132,11 @@ class Qwen4:
             "traditional": False,
             "base": float(c["rope_parameters"]["rope_theta"]),
         }
+        # With pictures a position is three numbers: time, down, across. Each speed of turning
+        # follows one of them.
+        parts = c["rope_parameters"].get("mrope_section")
+        half = self.rope["dims"] // 2
+        self.axes = [i % 3 if not parts or i < 3 * parts[i % 3] else 0 for i in range(half)]
         self.eos = c["eos_token_id"]
         self.attention = [t == "full_attention" for t in c["layer_types"]]
         (words,) = c["ple_layer_ids"]
@@ -234,6 +241,19 @@ class Qwen4:
         back = 2 * mx.sigmoid(low[..., self.low : self.low + self.streams] / self.streams)
         return (w.reshape(split) * n.reshape(split)).mean(axis=-2), back
 
+    def turn(self, y: mx.array, at: Any, scale: float = 1.0) -> mx.array:
+        """Mark what is where: y (1, heads, tokens, width) from position `at` on, or with the
+        positions (3, tokens) of each."""
+        if isinstance(at, int) or at.ndim == 0:
+            return mx.fast.rope(y, **self.rope, scale=scale, offset=at)
+        half = len(self.axes)
+        speed = self.rope["base"] ** (-mx.arange(half, dtype=mx.float32) / half)
+        angle = at[mx.array(self.axes)].T.astype(mx.float32) * speed
+        a, b, rest = mx.split(y, [half, 2 * half], axis=-1)
+        cos, sin = mx.cos(angle), mx.sin(angle)
+        turned = [(a * cos - b * sin).astype(y.dtype), (a * sin + b * cos).astype(y.dtype)]
+        return mx.concatenate([*turned, rest], axis=-1)
+
     def add(self, h: mx.array, x: mx.array, back: mx.array) -> mx.array:
         return h + (x[..., None, :] * back[..., None]).reshape(h.shape)
 
@@ -325,11 +345,8 @@ class Qwen4:
             axis=-1,
         )
         q, open_ = mx.split(q.reshape(1, S, self.heads, -1), 2, axis=-1)
-        turn = lambda y, weight, n: mx.fast.rope(  # noqa: E731
-            mx.fast.rms_norm(y.reshape(1, S, n, -1), weight, EPS).transpose(0, 2, 1, 3),
-            **self.rope,
-            scale=1.0,
-            offset=at,
+        turn = lambda y, weight, n: self.turn(  # noqa: E731
+            mx.fast.rms_norm(y.reshape(1, S, n, -1), weight, EPS).transpose(0, 2, 1, 3), at
         )
         v = v.reshape(1, S, self.kv, -1).transpose(0, 2, 1, 3)
         return [
@@ -365,6 +382,7 @@ class Qwen4:
         v: mx.array,
         iq: mx.array,
         ik: mx.array,
+        places: np.ndarray | None = None,
     ) -> mx.array:
         """Attention over what was read before. Beyond `budget` tokens each question reads only the
         512 blocks of 4 tokens whose keys fit it best, and its own block.
@@ -386,9 +404,11 @@ class Qwen4:
                 .mean(axis=2)
                 .astype(ik.dtype)
             )
-            key = mx.fast.rope(
-                mx.fast.rms_norm(mean, L["back"][4], EPS), **self.rope, scale=float(r), offset=s[4]
-            )
+            key = mx.fast.rms_norm(mean, L["back"][4], EPS)
+            if places is None:
+                key = self.turn(key, s[4], scale=float(r))
+            else:  # a block is where its first token is
+                key = self.turn(key[:, None], mx.array(places[:, s[4] * r : blocks * r : r]))[:, 0]
             s[3], s[4] = grow(s[3], s[4], key), blocks
         score = mx.maximum(
             iq.astype(mx.float32) @ s[3][:, None, :blocks].astype(mx.float32).swapaxes(-1, -2), 0
