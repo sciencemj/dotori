@@ -36,13 +36,14 @@ dotori setup                      # the first questions again, step by step
 ```
 
 `dotori` alone opens a conversation on a screen of its own. Enter sends, Ctrl-J starts a new line, Esc stops an answer, ↑
-brings back the last question and Ctrl-D ends; the conversation then stays in the terminal. The thoughts of the model fold
-away once it answers. The line at the bottom is what the engine does right now: a column for each of the 40 layers, as high as
-it has experts in memory, and bright where one was just fetched from the SSD. Given a question, or in a pipe, dotori only
-prints text.
+brings back the last question and `/exit` or Ctrl-D ends; the conversation then stays in the terminal. The thoughts of the
+model fold away once it answers. The line at the bottom is what the engine does right now: a column for each of the 40 layers,
+as high as it has experts in memory, and bright where one was just fetched from the SSD. Given a question, or in a pipe,
+dotori only prints text.
 
 In a conversation `/think high` changes how long it thinks from the next answer on, and `/think` shows it. After such a
-change the next question reads the whole conversation again.
+change the next question reads the whole conversation again. `/settings` opens the settings and Esc goes back to the
+conversation. Thinking, context length and sampling then count from the next answer on, the rest from the next start on.
 
 ### Pictures
 

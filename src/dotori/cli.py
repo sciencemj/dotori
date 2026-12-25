@@ -310,9 +310,9 @@ def main() -> None:
     if args.command in ("settings", "setup") and not on_screen:
         sys.exit(f"This needs a terminal. The file with the settings is {settings.path()}")
     if args.command == "settings":
-        from dotori.screens import Settings
+        from dotori.screens import SettingsApp
 
-        Settings().run()
+        SettingsApp().run()
         return
     if (sys.platform, platform.machine()) != ("darwin", "arm64"):
         sys.exit("This needs a Mac with Apple Silicon.")
@@ -347,6 +347,8 @@ def main() -> None:
             question = input("> ").strip()
         except (EOFError, KeyboardInterrupt):
             return print()
+        if question == "/exit":
+            return
         if question:
             print()
             try:

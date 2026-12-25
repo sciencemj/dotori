@@ -19,7 +19,7 @@ from textual.widgets import Collapsible, Markdown, Static
 
 from dotori import cli, screens
 from dotori.acorn import ACORN, NOW
-from dotori.screens import Talk, ground
+from dotori.screens import Settings, Talk, ground
 
 
 class State:
@@ -92,6 +92,13 @@ class Chat(cli.Chat):
         """A letter is a token."""
         text = self.effort + "".join(f"<{m['role'][0]}>{m['content']}" for m in self.messages)
         return text + "<a>" * ask
+
+
+class Slow(Chat):
+    def ask(self, files: list[str], question: str) -> Iterator[tuple[str, str]]:
+        for piece in super().ask(files, question):
+            time.sleep(0.01)
+            yield piece
 
 
 def test_the_thoughts_are_kept_apart_and_not_in_the_next_question():
@@ -204,7 +211,18 @@ def test_a_script_can_ask_a_question_a_line(
             yield "said", "Yes"
 
     lines = iter(
-        ["Hi", "", "/think off", "Why?", "/think", "/think hard", "/think  xhigh ", "/th?"]
+        [
+            "Hi",
+            "",
+            "/think off",
+            "Why?",
+            "/think",
+            "/think hard",
+            "/think  xhigh ",
+            "/th?",
+            "/exit",
+            "No",
+        ]
     )
 
     def read(prompt: str) -> str:
@@ -273,7 +291,7 @@ def test_the_screen_shows_question_thoughts_and_answer():
         assert box.collapsed and box.title == "Thought for 3 tokens"
         assert screen.query_one(Markdown).source == "**Yes** it is."
         assert "5 tokens" in say(screen, ".quiet") and "5 dug up a word" in say(screen, "#ground")
-        assert f"think low · {chat.size} / 1,000 tokens" in say(screen, "#title")
+        assert f"think low · {chat.size} / 1,000 tokens" in say(screen, "#status")
         await ask(screen, pilot, "Sure?")
         # it ended within its thoughts: they stay open
         assert [box.collapsed for box in screen.query(Collapsible)] == [True, False]
@@ -317,12 +335,6 @@ def test_keys_of_the_question():
 
 @pytest.mark.parametrize("key", ["escape", "ctrl+c"])
 def test_an_answer_can_be_stopped_and_the_next_question_waits(key: str):
-    class Slow(Chat):
-        def ask(self, files: list[str], question: str) -> Iterator[tuple[str, str]]:
-            for piece in super().ask(files, question):
-                time.sleep(0.01)
-                yield piece
-
     chat = Slow("_word" * 100, "Yes", think="off")
 
     async def use(screen: Talk, pilot: Any) -> None:
@@ -356,7 +368,7 @@ def test_commands_and_mistakes_are_answered_without_the_model():
         ):
             await ask(screen, pilot, text)
             assert note in str(list(screen.query(".note"))[-1].render())
-        assert "think high" in say(screen, "#title") and chat.engine.read == []
+        assert "think high" in say(screen, "#status") and chat.engine.read == []
         await ask(screen, pilot, "Hi")
         assert len(chat.engine.read) == 1
 
@@ -439,3 +451,89 @@ def test_the_store_is_high_where_many_experts_are_and_bright_where_one_came():
     assert [str(s.style) for s in text.spans[:3]] == [ACORN, NOW, ACORN]
     assert ground([], set()).plain == "▁" * 40
     assert screens.acorn().plain.count("\n") == 8
+
+
+def test_exit_ends_the_conversation_also_during_an_answer():
+    chat = Slow("_word" * 100, think="off")
+
+    async def use(screen: Talk, pilot: Any) -> None:
+        screen.question.insert("Go")
+        await pilot.press("enter")
+        await until(lambda: chat.count > 5)
+        screen.question.insert("/exit")
+        await pilot.press("enter")
+        await pilot.pause()
+        assert not screen.is_running
+
+    screen = on_screen(lambda: chat, use)
+    assert len(screen.record) == 1 and "/exit" not in screen.record[0]
+
+
+@pytest.mark.parametrize("command", ["/setting", "/settings"])
+def test_the_settings_open_over_a_conversation_and_it_goes_on(
+    command: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path))
+    chat = Slow("_word" * 60, "Yes", think="high")  # by a flag or /think; the file says low
+    chat.args.temperature = 0.7
+
+    async def use(screen: Talk, pilot: Any) -> None:
+        screen.args = chat.args  # one and the same, as in cli.main
+        screen.question.insert("Go")
+        await pilot.press("enter")
+        await until(lambda: chat.count > 5)
+        screen.question.insert(command)
+        await pilot.press("enter")
+        await pilot.pause()
+        top: Any = screen.screen
+        assert isinstance(top, Settings) and "q back" in str(top.query_one("#keys").render())
+        count = chat.count
+        await until(lambda: chat.count > count + 5)  # the answer goes on meanwhile
+
+        async def change(name: str, value: str) -> str:
+            while top.here != name:
+                await pilot.press("enter" if top.here in top.folded else "down")
+            await pilot.press("enter", "ctrl+u", *value, "enter")
+            await pilot.pause()
+            return str(top.query_one("#note").render())
+
+        assert "next start" in await change("pool_gb", "3")
+        assert "next answer" in await change("context", "2000")
+        await pilot.press("escape")
+        await until(lambda: not screen.busy and chat.args.context == 2000)
+        notes = " ".join(str(n.render()) for n in screen.query(".note").results(Static))
+        assert "next answer on: " in notes and "2,000 tokens" in notes
+        assert "next start on: " in notes and "3.0 GB" in notes
+        # what was not changed there stays as it was in this conversation
+        assert chat.effort == "high" and chat.args.temperature == 0.7
+        assert not hasattr(chat.args, "pool_gb")
+        assert screen.focused is screen.question and say(screen, ".you") == "Go"
+
+        await ask(screen, pilot, command)
+        await pilot.press("q")  # nothing changed: nothing is said
+        await pilot.pause()
+        assert len(screen.query(".note")) == 2
+        await ask(screen, pilot, "Sure?")
+        assert len(chat.messages) == 4
+
+    on_screen(lambda: chat, use)
+
+
+def test_think_changed_in_the_settings_counts_in_the_conversation(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path))
+    chat = Chat()
+
+    async def use(screen: Talk, pilot: Any) -> None:
+        screen.args = chat.args
+        screen.question.insert("/settings")
+        await pilot.press("enter")
+        await pilot.pause()
+        top: Any = screen.screen
+        while top.here != "think":
+            await pilot.press("down")
+        await pilot.press("right", "escape")
+        await until(lambda: chat.effort == "high")
+
+    on_screen(lambda: chat, use)

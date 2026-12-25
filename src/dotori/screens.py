@@ -7,7 +7,7 @@ import shutil
 import subprocess
 import time
 from collections import Counter
-from collections.abc import Callable, Iterable, Iterator
+from collections.abc import Callable, Collection, Iterable, Iterator
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from queue import SimpleQueue
@@ -19,6 +19,7 @@ from textual.app import App, ComposeResult
 from textual.binding import Binding
 from textual.containers import Container, VerticalScroll
 from textual.message import Message
+from textual.screen import Screen
 from textual.theme import Theme
 from textual.widgets import Collapsible, Input, Markdown, OptionList, Static, TextArea
 from textual.widgets.option_list import Option
@@ -64,7 +65,19 @@ def store(values: dict[str, Any]) -> Text:
     return text
 
 
-class Burrow[Result](App[Result]):
+class Told:
+    """Something with parts that can be told what to say."""
+
+    query_one: Any
+
+    def tell(self, where: str, what: str | Text) -> None:
+        part = self.query_one(where, Static)
+        part.update(what if isinstance(what, Text) else Text(what))
+        if where == "#note":
+            part.display = bool(what)
+
+
+class Burrow[Result](Told, App[Result]):
     """What the screens have in common."""
 
     ENABLE_COMMAND_PALETTE = False
@@ -116,12 +129,6 @@ class Burrow[Result](App[Result]):
         )
         self.theme = "soil"
 
-    def tell(self, where: str, what: str | Text) -> None:
-        part = self.query_one(where, Static)
-        part.update(what if isinstance(what, Text) else Text(what))
-        if where == "#note":
-            part.display = bool(what)
-
     def copy_to_clipboard(self, text: str) -> None:
         """Also for terminals that do not let a program copy, such as Apple's."""
         super().copy_to_clipboard(text)
@@ -139,7 +146,9 @@ class Rows(OptionList):
             self.highlighted = row
 
 
-class Settings(Burrow[None]):
+class Settings(Told, Screen[None]):
+    """The settings; `live` are those that a conversation takes over when it goes on."""
+
     BINDINGS = [
         Binding("left", "step(-1)"),
         Binding("right,space", "step(1)"),
@@ -147,8 +156,9 @@ class Settings(Burrow[None]):
         Binding("q,escape", "leave"),
     ]
 
-    def __init__(self) -> None:
+    def __init__(self, live: Collection[str] = ()) -> None:
         super().__init__()
+        self.live, self.leave = live, "q back" if live else "q quit"
         self.values, wrong = settings.load()
         self.folded = {"Server", "Advanced"}
         self.warning = (
@@ -218,7 +228,7 @@ class Settings(Burrow[None]):
         if name in settings.GROUPS:
             labels = [s.label for s in settings.GROUPS[name].values()]
             self.tell("#about", Text.assemble((name, "bold"), "\n\n" + "\n".join(labels)))
-            self.tell("#keys", "↑↓ choose   ⏎ open or close   q quit")
+            self.tell("#keys", f"↑↓ choose   ⏎ open or close   {self.leave}")
             return
         s = settings.SETTINGS[name]
         text = Text.assemble((s.label, "bold"), f"\n\n{s.about[0].upper()}{s.about[1:]}.\n")
@@ -236,7 +246,7 @@ class Settings(Burrow[None]):
             self.tell("#keys", "⏎ save   esc leave as it was   ^U clear")
         else:
             change = "←→ change" if s.choices else "⏎ change"
-            self.tell("#keys", f"↑↓ choose   {change}   d default   q quit")
+            self.tell("#keys", f"↑↓ choose   {change}   d default   {self.leave}")
 
     def change(self, value: Any) -> bool:
         name = self.here
@@ -251,7 +261,8 @@ class Settings(Burrow[None]):
             return False
         self.values = new
         self.list.replace_option_prompt(name, self.row(name))
-        self.tell("#note", "Saved. It counts from the next start on.")
+        when = "answer" if name in self.live else "start"
+        self.tell("#note", f"Saved. It counts from the next {when} on.")
         self.show()
         return True
 
@@ -275,7 +286,7 @@ class Settings(Burrow[None]):
             self.tell("#note", "")
             self.close()
         else:
-            self.exit()
+            self.dismiss()
 
     def on_option_list_option_highlighted(self) -> None:
         self.tell("#note", self.warning)  # until the next move
@@ -308,6 +319,13 @@ class Settings(Burrow[None]):
             self.close()
 
 
+class SettingsApp(Burrow[None]):
+    """`dotori settings`."""
+
+    def on_mount(self) -> None:
+        self.push_screen(Settings(), lambda _: self.exit())
+
+
 LOOKS = 15  # a second, at what the model has done
 SPARING = 3.0  # GB for experts: 1.5 GB less in all, answers were 12 to 16% slower than with 4.5
 STEPS = {
@@ -321,6 +339,7 @@ STEPS = {
     "All set": "\n\n`dotori settings` changes this later. `dotori serve` is for other programs.",
 }
 LENGTHS = {16000: "a long chat", 64000: "about 120 pages", 128000: "about 250 pages"}
+LIVE = "think", "context", "max_tokens", "temperature", "top_p", "top_k"  # need no new start
 EFFORTS = {
     "off": "answers at once",
     "low": "a short thought first",
@@ -579,7 +598,7 @@ class Talk(Burrow[None]):
 
     BINDINGS = [Binding("escape", "stop"), Binding("ctrl+q", "quit", priority=True)]
     CSS = f"""{Burrow.CSS}
-    #title {{ padding: 0 2; height: 1; }}
+    #status {{ padding: 0 2; height: 1; color: {SOFT}; }}
     #log {{ height: 1fr; padding: 0 2; scrollbar-size-vertical: 1; }}
     #hello {{ layout: horizontal; height: 9; margin: 1 0; }}
     #acorn {{ width: 19; }}
@@ -601,7 +620,7 @@ class Talk(Burrow[None]):
         border: round {ACORN}; background: {SOIL}; background-tint: {SOIL} 0%;
     }}
     #ground {{ height: 1; padding: 0 2; }}
-    #keys {{ height: 1; padding: 0 2; }}
+    #hints {{ height: 1; padding: 0 2; color: {SOFT}; }}
     """
 
     def __init__(self, args: Any, make: Callable[[], Any]) -> None:
@@ -618,17 +637,16 @@ class Talk(Burrow[None]):
         self.drawn = 0.0, 0.0  # when something new was drawn, and what this thread had worked
 
     def compose(self) -> ComposeResult:
-        yield Static(id="title")
+        yield Static(id="status")
         with VerticalScroll(id="log", can_focus=False):
             with Container(id="hello"):
                 yield Static(acorn(), id="acorn")
                 yield Static(id="words")
         yield Question(
-            placeholder="Ask something, or: /picture FILE question   "
-            f"/think {'|'.join(settings.THINK)}"
+            placeholder="Ask something, or: /picture FILE question  /think high  /settings  /exit"
         )
         yield Static(id="ground")
-        yield Static("⏎ send   ^J new line   esc stop   ↑ last question   ^D quit", id="keys")
+        yield Static("⏎ send   ^J new line   esc stop   ↑ last question   ^D quit", id="hints")
 
     def on_mount(self) -> None:
         self.log_, self.question = self.query_one("#log"), self.query_one(Question)
@@ -675,10 +693,39 @@ class Talk(Burrow[None]):
             self.chat.think(effort)
         yield "note", f"Thinking: {self.chat.effort} ({', '.join(settings.THINK)})"
 
+    def adopt(self, new: dict[str, Any]) -> None:
+        if self.chat:
+            vars(self.args).update(new)
+            self.chat.think(new.get("think", self.chat.effort))
+
     # On the screen:
+
+    def open_settings(self) -> None:
+        screen = Settings(LIVE)
+        before = screen.values
+
+        async def back(_: None) -> None:
+            new = {n: v for n, v in screen.values.items() if v != before[n]}
+            # only what was changed: the rest may have come from flags or /think
+            self.thread.submit(self.adopt, {n: v for n, v in new.items() if n in LIVE})
+            for when, live in ("answer", True), ("start", False):
+                names = [n for n in new if (n in LIVE) == live]
+                if names:
+                    what = ", ".join(
+                        f"{settings.SETTINGS[n].label}: {settings.shown(n, new[n])}" for n in names
+                    )
+                    note = Static(Text(f"From the next {when} on: {what}"), classes="note")
+                    await self.log_.mount(note)
+
+        self.push_screen(screen, back)
 
     async def on_question_asked(self) -> None:
         text = self.question.text.strip()
+        if text == "/exit":
+            return self.exit()
+        if text in ("/settings", "/setting"):  # also during an answer, which goes on
+            self.question.sent()
+            return self.open_settings()
         if not text or self.busy:  # what is written stays there
             return
         from dotori.cli import dropped, thinking
@@ -760,13 +807,13 @@ class Talk(Burrow[None]):
         """The numbers around the conversation."""
         from dotori.cli import memory_gb
 
-        if not self.query("#title"):  # it is being closed
+        if not self.query("#status"):  # it is being closed
             return
         c = self.chat
         think = c.effort if c else self.args.think
         text = Text.assemble(SMALL, (" dotori", f"bold {INK}"), no_wrap=True, overflow="ellipsis")
         text.append(f"   think {think} · {c.size if c else 0:,} / {self.args.context:,} tokens")
-        self.tell("#title", text.append(f" · {memory_gb():.1f} GB"))
+        self.tell("#status", text.append(f" · {memory_gb():.1f} GB"))
 
         held = c.held() if c else []
         new = set(held) - self.held if self.busy else set()

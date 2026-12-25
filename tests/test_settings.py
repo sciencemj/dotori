@@ -11,7 +11,7 @@ from textual.widgets import Static
 
 from dotori import settings
 from dotori.cli import arguments, dropped, get_sight, model_folder
-from dotori.screens import LIGHT, Settings, store
+from dotori.screens import LIGHT, Settings, SettingsApp, store
 
 
 @pytest.fixture(autouse=True)
@@ -29,9 +29,10 @@ def on_screen(use: Callable[[Settings, Any], Awaitable[None]], size: tuple[int, 
     """Opens the settings, without a terminal, for `use(screen, press)`."""
 
     async def run() -> None:
-        screen = Settings()
-        async with screen.run_test(size=size) as pilot:
+        app = SettingsApp()
+        async with app.run_test(size=size) as pilot:
             await pilot.pause()
+            screen: Any = app.screen
 
             async def press(*keys: str) -> None:
                 await pilot.press(*keys)
@@ -186,7 +187,7 @@ def test_the_screen_changes_checks_and_saves(file: Path):
         await press("backspace", "enter")
         assert screen.values["port"] == 9999 and not screen.edit.has_class("open")
         await press("enter", "1", "escape")
-        assert screen.values["port"] == 9999 and screen.is_running
+        assert screen.values["port"] == 9999 and screen.app.is_running
 
         await go_to(screen, press, "temperature")
         await press("enter", *"0.5", "enter")
@@ -194,7 +195,7 @@ def test_the_screen_changes_checks_and_saves(file: Path):
         await press("enter", "ctrl+u", "enter")
         assert screen.values["temperature"] is None and "auto" in str(rows(screen))
         await press("q")
-        assert not screen.is_running
+        assert not screen.app.is_running
 
     on_screen(use)
 
@@ -220,10 +221,10 @@ def test_the_screen_shows_all_but_the_key(file: Path):
     async def use(screen: Settings, press: Any) -> None:
         await go_to(screen, press, "api_key")
         await press("enter", *"sk-quiet")
-        assert screen.edit.password and "sk-quiet" not in screen.export_screenshot()
+        assert screen.edit.password and "sk-quiet" not in screen.app.export_screenshot()
         await press("enter")
         assert json.loads(file.read_text()) == {"api_key": "sk-quiet"}
-        assert "sk-quiet" not in screen.export_screenshot()
+        assert "sk-quiet" not in screen.app.export_screenshot()
         assert any("set (hidden)" in row for row in rows(screen))
         await press("enter")
         assert screen.edit.value == ""
@@ -244,7 +245,7 @@ def test_the_row_that_is_chosen_can_be_seen(size: tuple[int, int]):
         for name in settings.SETTINGS:
             await go_to(screen, press, name)
             label = settings.SETTINGS[name].label.replace(" ", "&#160;")
-            assert label in screen.export_screenshot()
+            assert label in screen.app.export_screenshot()
 
     on_screen(use, size)
 
@@ -253,7 +254,7 @@ def test_the_row_that_is_chosen_can_be_seen(size: tuple[int, int]):
 def test_what_is_typed_can_be_seen_in_a_small_window(size: tuple[int, int]):
     async def use(screen: Settings, press: Any) -> None:
         def picture() -> str:
-            return screen.export_screenshot().replace("&#160;", " ")
+            return screen.app.export_screenshot().replace("&#160;", " ")
 
         assert "64,000 tokens" in picture()  # in one line
         await go_to(screen, press, "context")
