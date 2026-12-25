@@ -744,7 +744,11 @@ def serve(args: Any) -> None:
     print("Opening the model ...", flush=True)
     server.brain = Brain(
         lambda: Engine(
-            folder, args.pool_gb, fast_gpu=args.fast_gpu == "on", kv_bits=int(args.kv_bits)
+            folder,
+            args.pool_gb,
+            fast_gpu=args.fast_gpu == "on",
+            kv_bits=int(args.kv_bits),
+            draft=args.draft == "on",
         ),
         load_tokenizer(folder),
         args,

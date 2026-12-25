@@ -34,6 +34,7 @@ from typing import Any, cast
 import mlx.core as mx
 import numpy as np
 
+from dotori.draft import Draft
 from dotori.model import FEW, Qwen4, State, groups, multipliers
 from dotori.pictures import Picture, Spot, positions, see
 
@@ -353,10 +354,13 @@ class Engine:
         step: int = 2048,
         fast_gpu: bool = True,
         kv_bits: int = 8,
+        draft: bool = True,
     ):
         """`fast_gpu`: more speed for more power, see `Keeper`.
         `kv_bits`: how exactly attention remembers a text, 8 or 16. 16 takes 1.8 times the memory
-        and says to the last bit what mlx-lm says."""
+        and says to the last bit what mlx-lm says.
+        `draft`: `stream` checks several words at once that a small extra layer guesses, if the
+        folder has it (mtp.safetensors). It takes 0.5 GB, from the first `stream` on."""
         folder = Path(folder)
         files: Files = {}
         weights: dict[str, mx.array] = {}
@@ -393,6 +397,9 @@ class Engine:
         names = [f"{base}{h}" for h in range((c["ngram_size"] - 1) * c["heads_per_ngram"])]
         self.words = Table(files, names, threads)
         self.embed = Table(files, ["model.embed_tokens"], threads)
+        extra = folder / "mtp.safetensors"
+        self.extra = extra if draft and extra.is_file() else None
+        self.draft: Draft | None = None  # opened by the first `stream`: `read` does not need it
         self.odd = multipliers(c["vocab_size"], c["ngram_size"])
         self.sizes = np.array([files[f"{n}.weight"][3][0] for n in names])
         ends = config.get("eos_token_id", m.eos)
@@ -437,23 +444,56 @@ class Engine:
         without it the likeliest one is taken. `processors` change the logits (1, words) before
         that, given the tokens from `ids` on, such as mlx_lm's make_logits_processors."""
         state = state or self.state()
+        m = self.model
+        if self.extra and not self.draft:
+            self.draft = Draft(self.extra, m, self.embed)
+        if draft := self.draft if self.extra else None:
+            draft.start()
         with self.keeper or nullcontext():
             self.read_all(ids[:-1], state)
-            token, seen = ids[-1], self.numbers(ids)
-            for _ in range(count):
-                out = self.read([token], state)
-                assert out is not None
-                out = out[:, -1]
-                for process in processors:
-                    out = process(mx.array(seen), out)
-                if pick:
-                    token = int(pick(out - mx.logsumexp(out, axis=-1, keepdims=True)))
-                else:
-                    token = int(mx.argmax(out))
-                if token in self.ends:
-                    return
-                seen.append(token)
-                yield token
+            seen, tokens, wide = self.numbers(ids), [*ids[-1:]], None
+            ahead = 0  # words that were read, but not said yet
+            try:
+                while count > 0:
+                    if draft:
+                        out, wide = self.fast["tell"](m.end, self.layers(tokens, state))
+                    else:
+                        out = self.read(tokens, state)
+                    guessed = self.numbers(tokens[1:])
+                    words = [
+                        self.choose(out[:, i], [*seen, *guessed[:i]], pick, processors)
+                        for i in range(len(tokens))
+                    ]
+                    mx.eval(words, wide)
+                    said = list[int]()
+                    for i, word in enumerate(map(int, words)):
+                        ahead = len(tokens) - 1 - i
+                        if word in self.ends:
+                            return
+                        said.append(word)
+                        yield word
+                        count -= 1
+                        if not count or (ahead and word != guessed[i]):
+                            break
+                    state.undo(ahead)
+                    ahead = 0
+                    seen += said
+                    tokens = said[-1:]
+                    if draft and count > 1:
+                        tokens += draft.guess(said, wide[:, : len(said)])[: count - 1]
+            finally:
+                state.undo(ahead)
+
+    def choose(
+        self,
+        out: mx.array,
+        seen: list[int],
+        pick: Callable[[mx.array], mx.array] | None,
+        processors: Sequence[Callable[[mx.array, mx.array], mx.array]],
+    ) -> mx.array:
+        for process in processors:
+            out = process(mx.array(seen), out)
+        return pick(out - mx.logsumexp(out, axis=-1, keepdims=True)) if pick else mx.argmax(out)
 
     def numbers(self, tokens: Sequence[int | Spot]) -> list[int]:
         """The tokens as the vocabulary has them: all of a picture are the same."""
@@ -501,7 +541,9 @@ class Engine:
         meanwhile."""
         carry = self.layers(tokens, state, coming)
         if answer:
-            return (self.fast if len(tokens) <= FEW else self.plain)["say"](self.model.end, carry)
+            out = (self.fast if len(tokens) <= FEW else self.plain)["say"](self.model.end, carry)
+            mx.async_eval(out)  # before the next read, which puts other experts into the pool
+            return out
         mx.eval(carry)
         return None
 

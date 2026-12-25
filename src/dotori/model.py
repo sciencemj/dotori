@@ -80,6 +80,19 @@ def times(x: mx.array, w: list[mx.array]) -> mx.array:
     return mx.quantized_matmul(x, *w, transpose=True, group_size=64, bits=4)
 
 
+def matrix(weights: dict[str, mx.array], *names: str) -> list[mx.array]:
+    """Matrices with the same input as one, filled up to whole eights of rows: for those MLX has a
+    faster kernel, and the reference (mlx-lm), which multiplies them one by one, gets most of its
+    numbers from that one too."""
+    out: list[mx.array] = []
+    for kind in ("weight", "scales", "biases"):
+        parts = [weights.pop(f"{n}.{kind}") for n in names]
+        rows = sum(p.shape[0] for p in parts)
+        pad = -rows % 8 if len(names) > 1 else 0
+        out.append(mx.concatenate([*parts, mx.zeros((pad, parts[0].shape[1]), parts[0].dtype)]))
+    return out
+
+
 def grow(buffer: Any, used: int, new: mx.array) -> mx.array:
     """`new` written behind the `used` rows of the buffer (rows are the last axis but one; None if
     there is no buffer yet), with room for more."""
@@ -196,83 +209,77 @@ class Qwen4:
         (words,) = c["ple_layer_ids"]
         self.words_at, self.gap = words - 1, c["ngram_size"]
 
-        def get(name: str) -> mx.array:
-            return weights.pop(f"model.{name}")
-
-        def matrix(*names: str) -> list[mx.array]:
-            """Matrices with the same input as one, filled up to whole eights of rows: for those MLX
-            has a faster kernel, and the reference (mlx-lm), which multiplies them one by one, gets
-            most of its numbers from that one too."""
-            out: list[mx.array] = []
-            for kind in ("weight", "scales", "biases"):
-                parts = [weights.pop(f"{n}.{kind}") for n in names]
-                rows = sum(p.shape[0] for p in parts)
-                pad = -rows % 8 if len(names) > 1 else 0
-                out.append(
-                    mx.concatenate([*parts, mx.zeros((pad, parts[0].shape[1]), parts[0].dtype)])
-                )
-            return out
-
-        def mixer(name: str) -> list[Any]:
-            at = f"model.{name}hyper_connection"
-            at = at if f"{at}.hc_norm.weight" in weights else f"{at}_mixer"
-            return [
-                weights.pop(f"{at}.hc_norm.weight"),
-                matrix(f"{at}.input_mix_weight_down"),
-                matrix(f"{at}.input_mix_weight_up"),
-            ]
-
-        self.L: list[dict[str, Any]] = []
-        for i, attention in enumerate(self.attention):
-            at = f"layers.{i}."
-            if attention:
-                a = f"model.{at}self_attn."
-                w = [
-                    matrix(f"{a}q_proj", f"{a}k_proj", f"{a}v_proj", f"{a}indexer.index_qk_proj"),
-                    get(f"{at}self_attn.q_norm.weight"),
-                    get(f"{at}self_attn.k_norm.weight"),
-                    get(f"{at}self_attn.indexer.q_layernorm.weight"),
-                    get(f"{at}self_attn.indexer.k_layernorm.weight"),
-                    matrix(f"{a}o_proj"),
-                ]
-            else:
-                a = f"model.{at}linear_attn."
-                w = [
-                    matrix(f"{a}in_proj_qkv", f"{a}in_proj_z", f"{a}in_proj_b", f"{a}in_proj_a"),
-                    get(f"{at}linear_attn.conv1d.weight"),
-                    mx.exp(get(f"{at}linear_attn.A_log").astype(mx.float32)),
-                    get(f"{at}linear_attn.dt_bias"),
-                    get(f"{at}linear_attn.norm.weight"),
-                    matrix(f"{a}out_proj"),
-                ]
-            m = f"model.{at}mlp.shared_expert"
-            self.L.append(
-                {
-                    "back": w,
-                    "mix": mixer(f"{at}attn_"),
-                    "mix2": mixer(f"{at}mlp_"),
-                    "gate": get(f"{at}mlp.gate.weight").astype(mx.float32),
-                    "shared": [
-                        matrix(f"{m}.gate_proj", f"{m}.up_proj", f"{m}_gate"),
-                        matrix(f"{m}.down_proj"),
-                    ],
-                }
-            )
+        self.L = [
+            self.layer(weights, f"model.layers.{i}.", attention)
+            for i, attention in enumerate(self.attention)
+        ]
         p = f"model.layers.{self.words_at}.ple."
         self.W = [
-            matrix(f"{p}key_proj", f"{p}value_proj"),
+            matrix(weights, f"{p}key_proj", f"{p}value_proj"),
             *(
                 weights.pop(f"{p}{n}.weight")
                 for n in ("norm_key", "norm_query", "norm_conv", "conv1d")
             ),
         ]
         self.end = [
-            mixer(""),
+            self.mixer(weights, "model.hyper_connection"),
             [weights.pop(f"lm_head.{k}") for k in ("weight", "scales", "biases")],
         ]
         if weights:
             raise ValueError(f"unexpected weights: {sorted(weights)[:4]}")
         mx.eval(self.L, self.W, self.end)
+
+    def layer(self, weights: dict[str, mx.array], at: str, attention: bool) -> dict[str, Any]:
+        """The weights of a layer, but for its experts."""
+
+        def get(name: str) -> mx.array:
+            return weights.pop(f"{at}{name}")
+
+        if attention:
+            a = f"{at}self_attn."
+            w = [
+                matrix(
+                    weights, f"{a}q_proj", f"{a}k_proj", f"{a}v_proj", f"{a}indexer.index_qk_proj"
+                ),
+                get("self_attn.q_norm.weight"),
+                get("self_attn.k_norm.weight"),
+                get("self_attn.indexer.q_layernorm.weight"),
+                get("self_attn.indexer.k_layernorm.weight"),
+                matrix(weights, f"{a}o_proj"),
+            ]
+        else:
+            a = f"{at}linear_attn."
+            w = [
+                matrix(
+                    weights, f"{a}in_proj_qkv", f"{a}in_proj_z", f"{a}in_proj_b", f"{a}in_proj_a"
+                ),
+                get("linear_attn.conv1d.weight"),
+                mx.exp(get("linear_attn.A_log").astype(mx.float32)),
+                get("linear_attn.dt_bias"),
+                get("linear_attn.norm.weight"),
+                matrix(weights, f"{a}out_proj"),
+            ]
+        m = f"{at}mlp.shared_expert"
+        return {
+            "back": w,
+            "mix": self.mixer(weights, f"{at}attn_hyper_connection"),
+            "mix2": self.mixer(weights, f"{at}mlp_hyper_connection"),
+            "gate": get("mlp.gate.weight").astype(mx.float32),
+            "shared": [
+                matrix(weights, f"{m}.gate_proj", f"{m}.up_proj", f"{m}_gate"),
+                matrix(weights, f"{m}.down_proj"),
+            ],
+        }
+
+    def mixer(self, weights: dict[str, mx.array], at: str) -> list[Any]:
+        at = at if f"{at}.hc_norm.weight" in weights else f"{at}_mixer"
+        down = [f"{at}.input_mix_weight_down", f"{at}.block_inject_weight"]
+        return [
+            weights.pop(f"{at}.hc_norm.weight"),
+            # one matrix in the model's own files, two in that of the drafting layer
+            matrix(weights, *(n for n in down if f"{n}.weight" in weights)),
+            matrix(weights, f"{at}.input_mix_weight_up"),
+        ]
 
     # ---- parts
 

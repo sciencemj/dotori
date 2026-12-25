@@ -46,6 +46,12 @@ GROUPS = {
             "in a test it did not answer better",
             ("8", "16"),
         ),
+        "draft": Setting(
+            "on",
+            "guess up to three words ahead and check them at once: answers come about a third "
+            "faster. Takes 0.5 GB of memory, and as much on the disk",
+            ("on", "off"),
+        ),
         "fast_gpu": Setting(
             "on",
             "keep the GPU at full speed: answers come about a fifth faster and take about twice "
