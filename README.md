@@ -32,6 +32,9 @@ dotori serve                      # a server with an OpenAI-style API, see below
 dotori settings                   # a screen to change the settings for good
 ```
 
+In a conversation `/think high` changes how long it thinks from the next answer on, and `/think` shows it. After such a
+change the next question reads the whole conversation again.
+
 ### Pictures
 
 ```bash

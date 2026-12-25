@@ -50,7 +50,6 @@ def memory_gb() -> float:
 
 class Chat:
     def __init__(self, args: Any):
-        from mlx_lm.sample_utils import make_sampler
         from mlx_lm.utils import load_tokenizer
 
         from dotori.engine import Engine
@@ -66,13 +65,20 @@ class Chat:
         )
         self.tokenizer = load_tokenizer(folder)
         self.rule = no_stray_chinese(self.tokenizer.get_vocab())
-        self.effort, self.limit = args.think, args.max_tokens
-        self.pick = make_sampler(
-            *settings.sampling(args, thinking=args.think != "off"), top_k=args.top_k
-        )
+        self.limit = args.max_tokens
+        self.think(args.think)
         self.messages: list[dict[str, Any]] = []
         self.read: list[Any] = []  # what `state` has read: the talk up to the last question
         self.state = self.engine.state()
+
+    def think(self, effort: str) -> None:
+        """How long to think from the next answer on. The model is told so before all else, so it
+        then reads the whole conversation again."""
+        from mlx_lm.sample_utils import make_sampler
+
+        self.effort = settings.check("think", effort)
+        how = settings.sampling(self.args, thinking=self.effort != "off")
+        self.pick = make_sampler(*how, top_k=self.args.top_k)
 
     def tokens(self, ask: bool) -> list[Any]:
         from dotori.pictures import place
@@ -245,7 +251,9 @@ def main() -> None:
             sys.exit(str(error))
     print(
         f"{GREY}Ctrl-C stops an answer, Ctrl-D ends. "
-        f"/picture FILE question asks about a picture.{PLAIN}\n"
+        f"/picture FILE question asks about a picture.\n"
+        f"/think {'|'.join(settings.THINK)} changes how long it thinks (now {chat.effort})."
+        f"{PLAIN}\n"
     )
     while True:
         try:
@@ -254,8 +262,14 @@ def main() -> None:
             return print()
         if question:
             print()
+            command, _, rest = question.partition(" ")
             try:
-                chat.ask(*dropped(question))
+                if command != "/think":
+                    chat.ask(*dropped(question))
+                    continue
+                if rest:
+                    chat.think(rest)
+                print(f"{GREY}Thinking: {chat.effort} ({', '.join(settings.THINK)}){PLAIN}\n")
             except (OSError, ValueError) as error:
                 print(f"{error}\n")
 
