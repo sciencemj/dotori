@@ -32,6 +32,9 @@ dotori serve                      # OpenAI 방식 API 서버(아래 참고)
 dotori settings                   # 설정 화면
 ```
 
+대화 중에 `/think high`라고 쓰면 다음 답부터 생각하는 정도가 바뀌고, `/think`만 쓰면 지금 값을 보여 줍니다. 바꾼 다음
+질문에서는 대화를 처음부터 다시 읽습니다.
+
 ### 사진
 
 ```bash
