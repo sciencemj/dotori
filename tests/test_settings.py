@@ -190,13 +190,13 @@ def test_the_screen_tells_the_memory_already_while_typing(monkeypatch: pytest.Mo
     def text() -> str:
         return " ".join(line.strip() for line, _ in screen.lines(80, 50))
 
-    assert "about 7.2 GB for a short question, up to 8.8 GB" in text()
-    assert "of 56,000 tokens. This Mac has 16 GB." in text() and "very slow" not in text()
+    assert "about 7.2 GB for a short question, up to 9.0 GB" in text()
+    assert "of 64,000 tokens. This Mac has 16 GB." in text() and "very slow" not in text()
     go_to(screen, "context")
     press(screen, "enter", "\x15", *"120000")
     assert "up to 10.2 GB" in text() and "very slow" in text()
     press(screen, "\x15", "9")  # not a value yet
-    assert "up to 8.8 GB" in text()
+    assert "up to 9.0 GB" in text()
     press(screen, "\x15", *"8000", "enter")
     assert screen.values["context"] == 8000 and "up to 7.8 GB" in text()
     for name, key, most in (("draft", "right", "7.3"), ("kv_bits", "right", "7.4")):

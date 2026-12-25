@@ -324,8 +324,8 @@ def test_stop_texts_and_the_longest_answer(client: Client):
         ({"tools": [{"type": "custom"}]}, "tools"),
         ({"tools": [TOOL], "tool_choice": {"type": "function"}}, "tool_choice"),
         ({"tool_choice": "required"}, "tool_choice"),
-        ({"messages": [{"role": "user", "content": "long " * 12000}]}, "messages"),
-        ({"messages": [{"role": "user", "content": "long " * 400000}]}, "messages"),
+        ({"messages": [{"role": "user", "content": "long " * 20000}]}, "messages"),
+        ({"messages": [{"role": "user", "content": "long " * 600000}]}, "messages"),
     ],
 )
 def test_what_cannot_work_is_refused(client: Client, body: dict[str, Any], param: str):

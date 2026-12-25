@@ -34,7 +34,7 @@ GROUPS = {
             high=18,
         ),
         "context": Setting(
-            56000,
+            64000,
             "longest conversation in tokens, with the answer. 1,000 tokens more take about 20 MB "
             "of memory",
             low=256,
