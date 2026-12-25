@@ -14,6 +14,7 @@ from dotori import settings
 
 REPO = "sciencemj/Qwen4-35B-A3B-4bit-on-ssd"
 SIGHT = "vision.safetensors"  # the part of the model that sees pictures
+DRAFT = "mtp.safetensors"  # the part that guesses words
 # what follows /picture: a file, as a terminal writes it when one is dropped there, and a question
 PICTURE = re.compile(r"""('[^']+'|"[^"]+"|(?:\\.|[^\s\\])+)\s*(.*)""", re.DOTALL)
 GREY, PLAIN = ("\033[90m", "\033[0m") if sys.stdout.isatty() else ("", "")
@@ -24,8 +25,9 @@ def model_folder(args: Any) -> Path:
         return Path(args.model)
     from huggingface_hub import snapshot_download
 
-    # Pictures may never come, and the engine cannot draft words yet: leave out what is for that.
-    return Path(snapshot_download(REPO, ignore_patterns=[SIGHT, "mtp.safetensors"]))
+    # Pictures may never come: leave out what is for that.
+    unused = [SIGHT] if args.draft == "on" else [SIGHT, DRAFT]
+    return Path(snapshot_download(REPO, ignore_patterns=unused))
 
 
 def get_sight(args: Any, folder: Path) -> None:
@@ -56,7 +58,11 @@ class Chat:
 
         self.args, self.folder = args, (folder := model_folder(args))
         self.engine = Engine(
-            folder, args.pool_gb, fast_gpu=args.fast_gpu == "on", kv_bits=int(args.kv_bits)
+            folder,
+            args.pool_gb,
+            fast_gpu=args.fast_gpu == "on",
+            kv_bits=int(args.kv_bits),
+            draft=args.draft == "on",
         )
         self.tokenizer = load_tokenizer(folder)
         self.rule = no_stray_chinese(self.tokenizer.get_vocab())
@@ -116,9 +122,7 @@ class Chat:
             raise
         if so_far[: len(self.read)] != self.read:
             self.read, self.state = [], self.engine.state()
-        for i in range(len(self.read), len(so_far), self.engine.step):
-            piece = so_far[i : min(i + self.engine.step, len(so_far))]
-            self.engine.read(piece, self.state, answer=False)
+        self.engine.read_all(so_far[len(self.read) :], self.state)
         self.read = so_far
 
         # A state cannot go back, and the thoughts of an answer are left out of the next prompt:
@@ -160,7 +164,7 @@ def arguments(given: list[str] | None = None) -> Any:
     values, wrong = settings.load()
     parser = argparse.ArgumentParser(
         prog="dotori",
-        description="Qwen4-35B-A3B on a Mac in about 6.5 GB of memory.",
+        description="Qwen4-35B-A3B on a Mac in about 7.2 GB of memory.",
         epilog="The flags count for one run; `dotori settings` changes them for good.",
     )
     parser.add_argument(

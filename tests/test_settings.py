@@ -6,7 +6,7 @@ from pathlib import Path
 import pytest
 
 from dotori import settings
-from dotori.cli import arguments, dropped, get_sight
+from dotori.cli import arguments, dropped, get_sight, model_folder
 
 
 @pytest.fixture(autouse=True)
@@ -164,3 +164,17 @@ def test_pictures_come_with_a_question(tmp_path: Path):
     args.model = str(tmp_path / "other")
     with pytest.raises(ValueError, match="needed for pictures"):
         get_sight(args, tmp_path / "other")
+
+
+def test_only_what_is_used_is_downloaded(monkeypatch: pytest.MonkeyPatch):
+    left_out: list[list[str]] = []
+
+    def download(repo: str, ignore_patterns: list[str]) -> str:
+        left_out.append(ignore_patterns)
+        return "/somewhere"
+
+    hub = pytest.importorskip("huggingface_hub")
+    monkeypatch.setattr(hub, "snapshot_download", download)
+    for args in ([], ["--draft", "off"]):
+        assert model_folder(arguments(args)) == Path("/somewhere")
+    assert left_out == [["vision.safetensors"], ["vision.safetensors", "mtp.safetensors"]]

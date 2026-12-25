@@ -26,6 +26,7 @@ from collections import Counter, OrderedDict
 from collections.abc import Callable, Iterator, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import nullcontext
+from itertools import zip_longest
 from pathlib import Path
 from time import perf_counter_ns as now
 from typing import Any, cast
@@ -33,7 +34,8 @@ from typing import Any, cast
 import mlx.core as mx
 import numpy as np
 
-from dotori.model import Qwen4, State, groups, multipliers
+from dotori.draft import Draft
+from dotori.model import FEW, Qwen4, State, groups, multipliers
 from dotori.pictures import Picture, Spot, positions, see
 
 THREADS = 8
@@ -352,10 +354,13 @@ class Engine:
         step: int = 2048,
         fast_gpu: bool = True,
         kv_bits: int = 8,
+        draft: bool = True,
     ):
         """`fast_gpu`: more speed for more power, see `Keeper`.
         `kv_bits`: how exactly attention remembers a text, 8 or 16. 16 takes 1.8 times the memory
-        and says to the last bit what mlx-lm says."""
+        and says to the last bit what mlx-lm says.
+        `draft`: `stream` checks several words at once that a small extra layer guesses, if the
+        folder has it (mtp.safetensors). It takes 0.5 GB, from the first `stream` on."""
         folder = Path(folder)
         files: Files = {}
         weights: dict[str, mx.array] = {}
@@ -392,6 +397,9 @@ class Engine:
         names = [f"{base}{h}" for h in range((c["ngram_size"] - 1) * c["heads_per_ngram"])]
         self.words = Table(files, names, threads)
         self.embed = Table(files, ["model.embed_tokens"], threads)
+        extra = folder / "mtp.safetensors"
+        self.extra = extra if draft and extra.is_file() else None
+        self.draft: Draft | None = None  # opened by the first `stream`: `read` does not need it
         self.odd = multipliers(c["vocab_size"], c["ngram_size"])
         self.sizes = np.array([files[f"{n}.weight"][3][0] for n in names])
         ends = config.get("eos_token_id", m.eos)
@@ -400,8 +408,11 @@ class Engine:
         # as long.
         self.step, self.keeper = step, Keeper() if fast_gpu else None
         self.guess = True
+        # rows of the word groups of the next piece of a long text, and what brings them
+        self.early: tuple[np.ndarray, Callable[[], mx.array]] | None = None
         self.fast = {
-            k: mx.compile(getattr(m, k)) for k in ("recurrent", "look", "attend", "words", "say")
+            k: mx.compile(getattr(m, k))
+            for k in ("recurrent", "look", "attend", "words", "say", "tell")
         }
         self.plain = {k: getattr(m, k) for k in self.fast}
         # nanoseconds the CPU waited for the GPU and for the SSD, and experts not in memory
@@ -433,24 +444,56 @@ class Engine:
         without it the likeliest one is taken. `processors` change the logits (1, words) before
         that, given the tokens from `ids` on, such as mlx_lm's make_logits_processors."""
         state = state or self.state()
+        m = self.model
+        if self.extra and not self.draft:
+            self.draft = Draft(self.extra, m, self.embed)
+        if draft := self.draft if self.extra else None:
+            draft.start()
         with self.keeper or nullcontext():
-            for i in range(0, len(ids) - 1, self.step):
-                self.read(ids[i : min(i + self.step, len(ids) - 1)], state, answer=False)
-            token, seen = ids[-1], self.numbers(ids)
-            for _ in range(count):
-                out = self.read([token], state)
-                assert out is not None
-                out = out[:, -1]
-                for process in processors:
-                    out = process(mx.array(seen), out)
-                if pick:
-                    token = int(pick(out - mx.logsumexp(out, axis=-1, keepdims=True)))
-                else:
-                    token = int(mx.argmax(out))
-                if token in self.ends:
-                    return
-                seen.append(token)
-                yield token
+            self.read_all(ids[:-1], state)
+            seen, tokens, wide = self.numbers(ids), [*ids[-1:]], None
+            ahead = 0  # words that were read, but not said yet
+            try:
+                while count > 0:
+                    if draft:
+                        out, wide = self.fast["tell"](m.end, self.layers(tokens, state))
+                    else:
+                        out = self.read(tokens, state)
+                    guessed = self.numbers(tokens[1:])
+                    words = [
+                        self.choose(out[:, i], [*seen, *guessed[:i]], pick, processors)
+                        for i in range(len(tokens))
+                    ]
+                    mx.eval(words, wide)
+                    said = list[int]()
+                    for i, word in enumerate(map(int, words)):
+                        ahead = len(tokens) - 1 - i
+                        if word in self.ends:
+                            return
+                        said.append(word)
+                        yield word
+                        count -= 1
+                        if not count or (ahead and word != guessed[i]):
+                            break
+                    state.undo(ahead)
+                    ahead = 0
+                    seen += said
+                    tokens = said[-1:]
+                    if draft and count > 1:
+                        tokens += draft.guess(said, wide[:, : len(said)])[: count - 1]
+            finally:
+                state.undo(ahead)
+
+    def choose(
+        self,
+        out: mx.array,
+        seen: list[int],
+        pick: Callable[[mx.array], mx.array] | None,
+        processors: Sequence[Callable[[mx.array, mx.array], mx.array]],
+    ) -> mx.array:
+        for process in processors:
+            out = process(mx.array(seen), out)
+        return pick(out - mx.logsumexp(out, axis=-1, keepdims=True)) if pick else mx.argmax(out)
 
     def numbers(self, tokens: Sequence[int | Spot]) -> list[int]:
         """The tokens as the vocabulary has them: all of a picture are the same."""
@@ -473,15 +516,54 @@ class Engine:
             self.seen = {} if pairs[-1][1] + 1 == len(picture) else {picture: seen}
         return h
 
+    def read_all(
+        self,
+        ids: Sequence[int | Spot],
+        state: State,
+        stop: Callable[[], bool] = lambda: False,
+    ) -> None:
+        """Take in a text of any length, in pieces. Ends early when `stop` says so between two."""
+        pieces = [ids[i : i + self.step] for i in range(0, len(ids), self.step)]
+        for piece, coming in zip_longest(pieces, pieces[1:], fillvalue=()):
+            if stop():
+                return
+            self.read(piece, state, answer=False, coming=coming)
+
     def read(
-        self, tokens: Sequence[int | Spot], state: State, answer: bool = True
+        self,
+        tokens: Sequence[int | Spot],
+        state: State,
+        answer: bool = True,
+        coming: Sequence[int | Spot] = (),
     ) -> mx.array | None:
-        """Take in some tokens; returns (1, 1, words): how likely each word is to come next."""
-        m, one, S = self.model, len(tokens) == 1, len(tokens)
-        do = self.fast if one else self.plain
+        """Take in some tokens; returns (1, 1, words): how likely each word is to come next.
+        `coming` are the tokens that will be read next: what the SSD has about them is fetched
+        meanwhile."""
+        carry = self.layers(tokens, state, coming)
+        if answer:
+            out = (self.fast if len(tokens) <= FEW else self.plain)["say"](self.model.end, carry)
+            mx.async_eval(out)  # before the next read, which puts other experts into the pool
+            return out
+        mx.eval(carry)
+        return None
+
+    def layers(
+        self, tokens: Sequence[int | Spot], state: State, coming: Sequence[int | Spot] = ()
+    ) -> list[mx.array]:
+        """All but the end of `read`."""
+        m, S = self.model, len(tokens)
+        few, each = S <= FEW, 1 < S <= FEW
+        steps: dict[int, list[mx.array]] = {}
+        state.steps = None  # 30 MB a token, to go before the new ones come
+        do = self.fast if few else self.plain
         numbers, at, places = self.numbers(tokens), mx.array(state.at), state.places
         shown = any(isinstance(t, Spot) for t in tokens)
-        words = self.words.start(groups(numbers, state.last, m.eos, self.odd, self.sizes))
+        last = [*state.last, *numbers][-2:]
+        rows = groups(numbers, state.last, m.eos, self.odd, self.sizes)
+        early, words = self.early or (None, None)
+        if words is None or not np.array_equal(early, rows):
+            words = self.words.start(rows)
+        self.early = None
         h = self.embed.start(np.array(numbers)[:, None])()
         if shown:
             h = self.show(tokens, h)
@@ -494,6 +576,7 @@ class Engine:
         else:
             state.at += S
         carry, later = [mx.tile(h, (1, 1, m.streams))], None
+        tails = h  # of the word groups, soon
         for i, L in enumerate(m.L):
             if i == m.words_at:
                 tail = (
@@ -501,11 +584,15 @@ class Engine:
                     if state.words is None
                     else state.words
                 )
-                *carry, state.words = do["words"](m.W, carry, words(), tail)
+                *carry, tails = do["words"](m.W, carry, words(), tail)
+                state.words = tails[:, -3 * m.gap :] if each else tails
+                if coming:
+                    rows = groups(self.numbers(coming), last, m.eos, self.odd, self.sizes)
+                    self.early = rows, self.words.start(rows)
             after, s = m.L[min(i + 1, m.layers - 1)], state.layers.get(i)
             if m.attention[i]:
                 *asked, open_, h, back = do["look"](carry, L, at)
-                s = state.layers.setdefault(i, [None, None, None, None, 0])
+                s = state.layers.setdefault(i, [None, None, None, None, 0, None])
                 out = do["attend"](
                     L, after, m.recall(L, s, state.n, *asked, places), open_, h, back
                 )
@@ -517,33 +604,35 @@ class Engine:
                         mx.zeros((1, m.hv, m.dv, 128)),
                     ]
                 *out, tail, memory = do["recurrent"](carry, L, after, *s)
-                state.layers[i] = also = [tail, memory]
+                also = [tail, memory]
+                if each:
+                    steps[i] = also
+                    also = [*also, tail[:, -3:], memory[-1:]]
+                state.layers[i] = also[-2:]
             ids, h, back, shared, x, share, guess = out
             mx.async_eval(ids)  # this first: the CPU waits for it
             if later is not None:
                 # the last guess is long ready, and the GPU has work: look at it now
                 self.expect(i, later)
-            ahead = [guess] if one and self.guess and i + 1 < m.layers else []
+            ahead = [guess] if few and self.guess and i + 1 < m.layers else []
             mx.async_eval(h, back, shared, x, share, also, ahead)
             t = now()
             chosen = np.array(ids)
             self.spent["gpu"] += now() - t
-            if one:
+            if few:
                 slots, later = self.bring(i, chosen, *ahead)
                 carry = [h, back, shared, x, share, slots, *self.pool.arrays]
             else:
                 carry = [h, back, shared, self.many(i, x, share, chosen)]
-        state.n, state.last = state.n + S, [*state.last, *numbers][-2:]
-        if answer:
-            return do["say"](m.end, carry)
-        mx.eval(carry)
-        return None
+        state.steps = (numbers, state.last, tails, steps) if each else None
+        state.n, state.last = state.n + S, last
+        return carry
 
     def bring(
         self, layer: int, chosen: np.ndarray, guess: mx.array | None = None
     ) -> tuple[mx.array, mx.array | None]:
-        """One token: its experts into the pool. If some are missing there is time to look at the
-        guess for the next layer; if not, it is given back, so that the GPU need not wait."""
+        """A few tokens: their experts into the pool. If some are missing there is time to look at
+        the guess for the next layer; if not, it is given back, so that the GPU need not wait."""
         experts = chosen.ravel().tolist()
         slots, missing = self.pool.place(layer, experts)
         if missing and guess is not None:
@@ -558,9 +647,8 @@ class Engine:
     def expect(self, layer: int, guess: mx.array) -> None:
         """Read what a layer will probably choose, behind everything that is needed now."""
         top = self.model.top
-        self.pool.place(
-            layer, np.argpartition(-np.array(guess).ravel(), top - 1)[:top].tolist(), priority=1
-        )
+        likely = np.argpartition(-np.array(guess)[0], top - 1, axis=-1)[:, :top]
+        self.pool.place(layer, likely.ravel().tolist(), priority=1)
 
     def many(self, layer: int, x: mx.array, share: mx.array, chosen: np.ndarray) -> mx.array:
         """Many tokens: their experts' answers, weighed and added up. Rows are sorted by expert."""

@@ -122,8 +122,8 @@ def memory(ko: bool) -> None:
             if ko
             else "In memory: what it takes to answer a short question, on a Mac with 16 GB",
         ),
-        *blocks(32, 170, 6.5, 16, 4.5, one),
-        text(32 + 16 * one + 12, 188, "6.5GB" if ko else "6.5 GB", more=' font-weight="600"'),
+        *blocks(32, 170, 7.2, 16, 4.5, one),
+        text(32 + 16 * one + 12, 188, "7.2GB" if ko else "7.2 GB", more=' font-weight="600"'),
         key(
             32,
             228,
@@ -136,7 +136,7 @@ def memory(ko: bool) -> None:
         key(182, 254, FREE, LEFT[ko]),
         text(808, 254, "한 칸 = 1GB" if ko else "1 block = 1 GB", SOFT, 14, ' text-anchor="end"'),
     ]
-    title = "모델은 31GB, 메모리는 약 6.5GB" if ko else "A model of 31 GB in about 6.5 GB of memory"
+    title = "모델은 31GB, 메모리는 약 7.2GB" if ko else "A model of 31 GB in about 7.2 GB of memory"
     card("memory", "ko" if ko else "en", 278, title, parts)
 
 
@@ -231,10 +231,10 @@ def layer(ko: bool) -> None:
 
 def situations(ko: bool) -> None:
     rows = [
-        (6.5, "짧은 질문" if ko else "short questions"),
-        (7.2, "2,600토큰 입력 뒤" if ko else "after a prompt of 2,600 tokens"),
-        (7.6, "16,000토큰 입력 뒤" if ko else "after a prompt of 16,000 tokens"),
-        (8.3, "서버, 한도 56,000토큰" if ko else "server, at its limit of 56,000"),
+        (7.2, "짧은 질문" if ko else "short questions"),
+        (7.7, "2,600토큰 입력 뒤" if ko else "after a prompt of 2,600 tokens"),
+        (7.9, "16,000토큰 입력 뒤" if ko else "after a prompt of 16,000 tokens"),
+        (8.8, "서버, 한도 56,000토큰" if ko else "server, at its limit of 56,000"),
     ]
     x, one, parts = 316, 27, []
     for i, (gb, name) in enumerate(rows):

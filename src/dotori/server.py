@@ -457,7 +457,7 @@ class Brain:
         of the same conversation: a state cannot go back, so the answer goes on from a lent one,
         and that question from a copy. All kept states together hold no more tokens than the
         longest prompt."""
-        ids, step = tuple(job.ids[:-1]), self.engine.step
+        ids = tuple(job.ids[:-1])
         known = max((k for k in self.kept if k == ids[: len(k)]), key=len, default=())
         state = self.kept.pop(known, None)
         if state:
@@ -469,10 +469,7 @@ class Brain:
         ):
             del self.kept[next(iter(self.kept))]
         job.known = len(known)
-        for i in range(len(known), len(ids), step):
-            if self.left(job):
-                break
-            self.engine.read(list(ids[i : i + step]), state, answer=False)
+        self.engine.read_all(ids[len(known) :], state, lambda: self.left(job))
         if state.n:
             self.kept[ids[: state.n]] = state
         return state
@@ -747,7 +744,11 @@ def serve(args: Any) -> None:
     print("Opening the model ...", flush=True)
     server.brain = Brain(
         lambda: Engine(
-            folder, args.pool_gb, fast_gpu=args.fast_gpu == "on", kv_bits=int(args.kv_bits)
+            folder,
+            args.pool_gb,
+            fast_gpu=args.fast_gpu == "on",
+            kv_bits=int(args.kv_bits),
+            draft=args.draft == "on",
         ),
         load_tokenizer(folder),
         args,

@@ -106,9 +106,12 @@ class Engine:
     def state(self) -> Any:
         return State(0)
 
-    def read(self, tokens: list[int], state: Any, answer: bool) -> None:
-        state.n += len(tokens)
-        self.read_tokens += len(tokens)
+    def read_all(self, ids: list[int], state: Any, stop: Any) -> None:
+        for i in range(0, len(ids), self.step):
+            if stop():
+                return
+            state.n += len(ids[i : i + self.step])
+            self.read_tokens += len(ids[i : i + self.step])
 
     def stream(
         self, ids: list[int], state: Any, count: int, pick: Any, processors: list[Any]

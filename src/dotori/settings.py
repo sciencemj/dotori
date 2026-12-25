@@ -25,18 +25,18 @@ class Setting:
 
 GROUPS = {
     "Model": {
-        "model": Setting("", "folder of the model (else: download, 31 GB)"),
+        "model": Setting("", "folder of the model (else: download, 32 GB)"),
         "pool_gb": Setting(
             4.5,
             "memory for the experts used last, in GB. More is faster; the whole program takes "
-            "about 2 GB on top, and more for long conversations",
+            "about 2.7 GB on top, and more for long conversations",
             low=2,
             high=18,
         ),
         "max_prompt": Setting(
             56000,
             "longest prompt in tokens, with all of the conversation. With the default the whole "
-            "program takes up to 8.3 GB; 1,000 tokens more take about 20 MB",
+            "program takes up to 8.8 GB; 1,000 tokens more take about 20 MB",
             low=256,
             high=10**6,
         ),
@@ -45,6 +45,12 @@ GROUPS = {
             "how exactly a conversation is remembered. 16 takes 0.6 GB more after 56,000 tokens; "
             "in a test it did not answer better",
             ("8", "16"),
+        ),
+        "draft": Setting(
+            "on",
+            "guess up to three words ahead and check them at once: answers come about a third "
+            "faster. Takes 0.5 GB of memory, and as much on the disk",
+            ("on", "off"),
         ),
         "fast_gpu": Setting(
             "on",

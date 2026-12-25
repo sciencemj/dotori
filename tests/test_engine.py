@@ -226,9 +226,62 @@ def test_after_an_answer_a_text_goes_on_as_if_there_had_been_none(
     assert (a == b).all()
 
 
+@pytest.mark.parametrize("read", [3, 29, 61, 255])
+def test_the_last_few_tokens_can_be_taken_back(engine: qwen4_engine.Engine, read: int):
+    """29: the few cross the 32 tokens from which blocks are chosen; 61 and 255 fill a block."""
+    text = np.random.default_rng(7).integers(1, 256, read + 9).tolist()
+
+    def say(state: Any) -> Any:
+        return np.array(engine.read(text[-1:], state).astype(mx.float32))
+
+    for few in (2, 3, 4):
+        for back in range(few):
+            engine.read(text[:read], state := engine.state(), answer=False)
+            plain = deepcopy(state)
+            kept = few - back
+            wrong = [9] * back
+            engine.read([*text[read : read + kept], *wrong], state, answer=False)
+            state.undo(back)
+            assert (state.n, state.at) == (read + kept, read + kept)
+            for token in text[read : read + kept]:
+                engine.read([token], plain, answer=False)
+            assert state.last == plain.last
+            for s in (state, plain):
+                engine.read(text[read + kept : read + 8], s, answer=False)
+            a, b = say(state), say(plain)
+            assert np.abs(a - b).max() < 1e-3 * a.std()
+
+
+def test_a_long_text_is_read_ahead_and_says_the_same(engine: qwen4_engine.Engine):
+    text = np.random.default_rng(6).integers(1, 256, 500).tolist()
+    started: list[int] = []
+    start = engine.words.start
+
+    def count(rows: Any) -> Any:
+        started.append(len(rows))
+        return start(rows)
+
+    engine.words.start = count  # type: ignore[method-assign]
+    engine.read_all(text[:-1], ahead := engine.state())
+    assert started == [150, 150, 150, 49]  # each once
+    alone = engine.state()
+    for i in range(0, 499, 150):
+        engine.read(text[i : min(i + 150, 499)], alone, answer=False)
+    # another text than the one that was announced
+    engine.read(text[:150], other := engine.state(), answer=False, coming=text[150:300])
+    engine.read(text[200:350], other, answer=False)
+    engine.read(text[:150], plain := engine.state(), answer=False)
+    engine.read(text[200:350], plain, answer=False)
+    for a, b in ((ahead, alone), (other, plain)):
+        one, two = (np.array(engine.read(text[-1:], s).astype(mx.float32)) for s in (a, b))
+        assert (one == two).all()
+    engine.read_all(text, stopped := engine.state(), lambda: stopped.n >= 300)
+    assert stopped.n == 300
+
+
 def remembered(state: Any) -> int:
     """Bytes of the keys and values."""
-    return sum(a.nbytes for s in state.layers.values() if len(s) == 5 for x in s[:2] for a in x)
+    return sum(a.nbytes for s in state.layers.values() if len(s) > 2 for x in s[:2] for a in x)
 
 
 def test_choosing_blocks_in_pieces_does_not_change_a_bit(tmp_path: Path):
