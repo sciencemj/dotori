@@ -1,0 +1,248 @@
+"""Qwen4 with its experts on the SSD, on a tiny model with random weights.
+
+MLX runs only on Apple Silicon, so CI on Linux skips this file.
+
+A text read at once must give the same as the same text read token by token. The two ways share
+little: other places for the experts (desk or pool), other attention (mask or gathered rows),
+compiled or not, guesses or read-ahead."""
+
+# On Linux, where CI checks the types too, MLX and numpy are not installed.
+# pyright: reportMissingImports=false, reportUnknownMemberType=false
+# pyright: reportUnknownVariableType=false, reportUnknownArgumentType=false
+
+import gc
+import json
+import os
+import struct
+import threading
+from collections.abc import Callable, Iterator
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+os.environ["MLX_ENABLE_TF32"] = "0"  # else an M5 rounds float32 products to 10 bits
+mx: Any = pytest.importorskip("mlx.core")
+np: Any = pytest.importorskip("numpy")
+if not mx.metal.is_available():
+    pytest.skip("needs a GPU that MLX can use", allow_module_level=True)
+
+from qwen4_on_ssd import engine as qwen4_engine  # noqa: E402
+from qwen4_on_ssd import pack as qwen4_pack  # noqa: E402
+
+D, HIDDEN, EXPERTS, LAYERS, STREAMS = 128, 64, 16, 8, 2
+WIDE = STREAMS * D
+CONFIG: dict[str, Any] = {
+    "hidden_size": D,
+    "moe_intermediate_size": HIDDEN,
+    "num_experts": EXPERTS,
+    "num_experts_per_tok": 2,
+    "num_hidden_layers": LAYERS,
+    "layer_types": (["linear_attention"] * 3 + ["full_attention"]) * 2,
+    "ple_layer_ids": [2],
+    "hc_count": STREAMS,
+    "hc_lowrank": 64,
+    "linear_key_head_dim": 128,
+    "linear_conv_kernel_dim": 4,
+    "output_gate_type": "sigmoid",
+    "linear_num_key_heads": 1,
+    "linear_num_value_heads": 4,
+    "linear_value_head_dim": 32,
+    "num_attention_heads": 2,
+    "num_key_value_heads": 1,
+    "head_dim": 64,
+    "indexer_n_heads": 5,
+    "indexer_head_dim": 64,
+    "indexer_compress_ratio": 4,
+    "indexer_budget": 32,
+    "partial_rotary_factor": 0.5,
+    "rope_parameters": {"rope_theta": 10000},
+    "eos_token_id": 0,
+    "vocab_size": 256,
+    "ngram_size": 3,
+    "heads_per_ngram": 2,
+}
+
+
+def quantized(rows: int, width: int) -> list[Any]:
+    values = (mx.random.normal((rows, width)) * width**-0.5).astype(mx.bfloat16)
+    return mx.quantize(values, group_size=64, bits=4)
+
+
+def tiny(folder: Path) -> None:
+    """A checkpoint as pack.py leaves it."""
+    mx.random.seed(5)
+    w: dict[str, Any] = {}
+
+    def table(name: str, rows: int, width: int) -> None:
+        for kind, part in zip(("weight", "scales", "biases"), quantized(rows, width), strict=True):
+            w[f"{name}.{kind}"] = part
+
+    def vector(name: str, *shape: int, scale: float = 0.1, at: float = 1.0) -> None:
+        w[f"{name}"] = (at + scale * mx.random.normal(shape)).astype(mx.bfloat16)
+
+    def mixer(name: str) -> None:
+        vector(f"{name}.hc_norm.weight", WIDE)
+        table(f"{name}.input_mix_weight_down", 64 + STREAMS, WIDE)
+        table(f"{name}.input_mix_weight_up", WIDE, 64)
+
+    def attention(at: str) -> None:
+        for name, rows in (("q_proj", 256), ("k_proj", 64), ("v_proj", 64)):
+            table(f"{at}.{name}", rows, D)
+        table(f"{at}.indexer.index_qk_proj", 384, D)
+        table(f"{at}.o_proj", D, 128)
+        for name in ("q_norm", "k_norm", "indexer.q_layernorm", "indexer.k_layernorm"):
+            vector(f"{at}.{name}.weight", 64)
+
+    def recurrent(at: str) -> None:
+        for name, rows in (("qkv", 384), ("z", 128), ("b", 4), ("a", 4)):
+            table(f"{at}.in_proj_{name}", rows, D)
+        table(f"{at}.out_proj", D, 128)
+        vector(f"{at}.conv1d.weight", 384, 4, 1, at=0.3)
+        vector(f"{at}.A_log", 4, at=0)
+        vector(f"{at}.dt_bias", 4, at=-3)
+        vector(f"{at}.norm.weight", 32)
+
+    table("model.embed_tokens", 256, D)
+    table("lm_head", 256, D)
+    mixer("model.hyper_connection")
+    for i, kind in enumerate(CONFIG["layer_types"]):
+        at = f"model.layers.{i}"
+        mixer(f"{at}.attn_hyper_connection")
+        mixer(f"{at}.mlp_hyper_connection")
+        if kind == "full_attention":
+            attention(f"{at}.self_attn")
+        else:
+            recurrent(f"{at}.linear_attn")
+        vector(f"{at}.mlp.gate.weight", EXPERTS, D, scale=1, at=0)
+        table(f"{at}.mlp.shared_expert.gate_proj", HIDDEN, D)
+        table(f"{at}.mlp.shared_expert.up_proj", HIDDEN, D)
+        table(f"{at}.mlp.shared_expert.down_proj", D, HIDDEN)
+        table(f"{at}.mlp.shared_expert_gate", 1, D)
+    groups = "model.layers.1.ple"
+    for h in range(4):
+        table(f"{groups}.ple_embedding.ngram_embedding.{h}", 97 + 2 * h, 64)
+    table(f"{groups}.key_proj", WIDE, 256)
+    table(f"{groups}.value_proj", D, 256)
+    for name in ("norm_key", "norm_query", "norm_conv"):
+        vector(f"{groups}.{name}.weight", WIDE)
+    vector(f"{groups}.conv1d.weight", WIDE, 4, 1, at=0.3)
+    mx.save_safetensors(str(folder / "model-1.safetensors"), w)
+    (folder / "config.json").write_text(json.dumps({"text_config": CONFIG}))
+    with (folder / "experts.bin").open("wb") as f:
+        for _ in range(LAYERS * EXPERTS):
+            for shape in ((HIDDEN, D), (HIDDEN, D), (D, HIDDEN)):
+                for part in quantized(*shape):
+                    f.write(np.array(part.view(mx.uint8)).tobytes())
+
+
+@pytest.fixture
+def engine(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[qwen4_engine.Engine]:
+    tiny(tmp_path)
+    monkeypatch.setattr(qwen4_engine, "AHEAD", 128)
+    expert = 3 * (HIDDEN * D // 2 + 4 * HIDDEN * D // 64)
+    # Of 128 experts 70 fit, so they come and go.
+    made = qwen4_engine.Engine(tmp_path, pool_gb=70 * expert / 1e9, step=150)
+    for table in (made.embed, made.words):
+        # float32 from here on: no rounding for a mistake to hide behind
+        def start(rows: Any, begin: Callable[[Any], Any] = table.start) -> Callable[[], Any]:
+            finish = begin(rows)
+            return lambda: finish().astype(mx.float32)
+
+        monkeypatch.setattr(table, "start", start)
+    yield made
+    made.close()
+
+
+def test_reading_at_once_or_one_by_one_and_guessing_or_not_say_the_same(
+    engine: qwen4_engine.Engine, monkeypatch: pytest.MonkeyPatch
+):
+    text = np.random.default_rng(1).integers(1, 256, 330).tolist()
+    whole, single = engine.state(), engine.state()
+    # two desks, attention over a choice of blocks, and the pool
+    for piece in (text[:150], text[150:300], text[300:329]):
+        engine.read(piece, whole, answer=False)
+    for token in text[:329]:
+        engine.read([token], single, answer=False)
+    answers: list[Any] = [engine.read(text[329:], state) for state in (whole, single)]
+    a, b = (np.array(answer.astype(mx.float32)) for answer in answers)
+    assert np.abs(a - b).max() < 1e-3 * a.std()
+    assert engine.spent["missing"] > LAYERS * EXPERTS  # some had to leave and come back
+
+    words = list(engine.stream(text, count=20))
+    engine.guess = False
+    assert list(engine.stream(text, count=20)) == words
+
+    monkeypatch.setattr(qwen4_engine, "plugged_in", lambda: False)
+    assert list(engine.stream(text, count=20)) == words
+    assert engine.keeper and not engine.keeper.on.is_set()
+
+    state = engine.state()
+    assert len(list(engine.stream(text[:200], state, count=1))) == 1
+    assert state.n == 200
+
+
+def test_a_closed_engine_gives_its_threads_and_its_memory_back(tmp_path: Path):
+    tiny(tmp_path)
+    mx.clear_cache()
+    threads, memory, limit = threading.active_count(), mx.get_active_memory(), mx.set_cache_limit(9)
+    engine = qwen4_engine.Engine(tmp_path, pool_gb=0.001)
+    assert len(list(engine.stream(list(range(1, 40)), count=5))) == 5
+    pool = engine.pool.slots * engine.pool.bytes
+    assert mx.get_active_memory() > memory + pool
+
+    engine.close()
+    assert threading.active_count() == threads
+    assert mx.set_cache_limit(limit) == 9
+    del engine
+    gc.collect()
+    assert mx.get_active_memory() < memory + pool / 10
+
+
+def test_packing_keeps_every_byte_and_gives_the_space_back(tmp_path: Path):
+    layers, experts = 2, 256
+    kinds = {
+        "weight": ("U32", (16, 32), np.uint32),
+        "scales": ("BF16", (16, 512), np.uint16),
+        "biases": ("BF16", (16, 512), np.uint16),
+    }
+    random, blob = np.random.default_rng(0), b""
+    header: dict[str, Any] = {}
+    data: dict[tuple[int, str], Any] = {}
+    for layer in range(layers):
+        for part in qwen4_pack.PARTS:
+            dtype, shape, kind = kinds[part.split(".")[1]]
+            data[layer, part] = random.integers(0, 60000, (experts, *shape)).astype(kind)
+            raw = data[layer, part].tobytes()
+            header[f"model.layers.{layer}.mlp.switch_mlp.{part}"] = {
+                "dtype": dtype,
+                "shape": [experts, *shape],
+                "data_offsets": [len(blob), len(blob) + len(raw)],
+            }
+            blob += raw
+    rest = bytes(range(36))
+    header["body"] = {
+        "dtype": "U32",
+        "shape": [9],
+        "data_offsets": [len(blob), len(blob) + len(rest)],
+    }
+    text = json.dumps(header).encode()
+    original = tmp_path / "model-1.safetensors"
+    original.write_bytes(struct.pack("<Q", len(text)) + text + blob + rest)
+    blocks = original.stat().st_blocks
+
+    qwen4_pack.pack(tmp_path)
+
+    want = b"".join(
+        data[layer, part][e].tobytes()
+        for layer in range(layers)
+        for e in range(experts)
+        for part in qwen4_pack.PARTS
+    )
+    assert (tmp_path / "experts.bin").read_bytes() == want
+    assert original.read_bytes()[-len(rest) :] == rest
+    assert original.stat().st_blocks < blocks / 10
+
+    with pytest.raises(SystemExit):  # the original no longer has the bytes
+        qwen4_pack.pack(tmp_path)
+    assert (tmp_path / "experts.bin").read_bytes() == want

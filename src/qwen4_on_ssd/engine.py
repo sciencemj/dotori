@@ -1,0 +1,539 @@
+"""Qwen4-35B-A3B in about 6 GB: its 10,240 experts (18 GB) stay on the SSD, and one pool in memory
+keeps those used last.
+
+    engine = Engine(folder)  # what pack.py made of the checkpoint
+    for token in engine.stream(ids): ...
+
+The GPU stops at every layer to say which experts it needs. Three things keep that cheap: the next
+layer's choice is guessed one layer early and read ahead, the GPU does what does not need the
+experts while the SSD works, and a helper thread keeps the GPU from slowing down in the gaps (see
+`Keeper`)."""
+
+# MLX leaves many of its types open, and on Linux, where CI checks them, it is not installed.
+# The rest of this module is strict.
+# pyright: reportMissingImports=false, reportMissingTypeStubs=false, reportUnknownMemberType=false
+# pyright: reportUnknownVariableType=false, reportUnknownArgumentType=false
+# pyright: reportUnknownParameterType=false, reportUnknownLambdaType=false
+
+import fcntl
+import json
+import mmap
+import os
+import queue
+import subprocess
+import threading
+from collections import Counter, OrderedDict
+from collections.abc import Callable, Iterator
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import nullcontext
+from pathlib import Path
+from time import perf_counter_ns as now
+from typing import Any, cast
+
+import mlx.core as mx
+import numpy as np
+
+from qwen4_on_ssd.model import Qwen4, State, groups, multipliers
+
+THREADS = 8
+DESK = 128  # from this many tokens at once, a layer's experts are laid out in order (see Pool.desk)
+AHEAD = 512  # and from this many, nearly every expert is needed: read the next layer meanwhile
+
+type Views = list[Any]  # numpy views of a slot's memory
+type Files = dict[str, tuple[Path, int, str, list[int]]]  # tensor: file, offset, type, shape
+
+
+class Load:
+    """One expert on its way in."""
+
+    def __init__(self) -> None:
+        self.ready, self.drop = threading.Event(), False
+        self.error: OSError | None = None
+
+
+class Reader:
+    """Threads that bring experts in, the smallest priority number first."""
+
+    def __init__(self, path: Path):
+        self.fd = os.open(path, os.O_RDONLY)
+        # the pool is the cache: no second copy (Linux types lack it)
+        fcntl.fcntl(self.fd, fcntl.F_NOCACHE, 1)  # pyright: ignore[reportAttributeAccessIssue]
+        self.jobs: queue.PriorityQueue[tuple[int, int, Load, Views, int | Views]]
+        self.jobs, self.count, self.end = queue.PriorityQueue(), 0, Load()
+        self.threads = [threading.Thread(target=self._work, daemon=True) for _ in range(THREADS)]
+        for thread in self.threads:
+            thread.start()
+
+    def add(self, views: Views, source: int | Views, priority: int = 0) -> Load:
+        """Fill `views` from this place in the file, or with a copy of other views."""
+        load, self.count = Load(), self.count + 1
+        self.jobs.put((priority, self.count, load, views, source))
+        return load
+
+    def _work(self) -> None:
+        while True:
+            _, _, load, views, source = self.jobs.get()
+            if load is self.end:
+                return
+            try:
+                if load.drop:
+                    pass
+                elif isinstance(source, list):
+                    for a, b in zip(views, source, strict=True):
+                        np.copyto(a, b)
+                elif (got := os.preadv(self.fd, views, source)) != (
+                    want := sum(v.nbytes for v in views)
+                ):
+                    raise OSError(f"read {got} of {want} bytes at {source}")
+            except OSError as error:
+                load.error = error
+            load.ready.set()
+
+    def close(self) -> None:
+        """Ends the threads after what is still to be read. Each holds on to the memory it filled
+        last, and so to the whole pool."""
+        for n in range(THREADS):
+            self.jobs.put((1 << 30, n, self.end, [], 0))
+        for thread in self.threads:
+            thread.join()
+        os.close(self.fd)
+
+
+class Pool:
+    """Room for `slots` experts, any layer in any slot; the longest unused leaves first."""
+
+    def __init__(self, path: Path, layers: int, experts: int, d: int, hidden: int, size: int):
+        # An expert in the file: weight, scales, biases of gate, up and down.
+        # Here gate and up lie in one matrix.
+        small, rows = d // 64, 2 * hidden
+        kinds = [
+            ((rows, d // 8), mx.uint32),
+            ((rows, small), mx.bfloat16),
+            ((rows, small), mx.bfloat16),
+            ((d, hidden // 8), mx.uint32),
+            ((d, hidden // 64), mx.bfloat16),
+            ((d, hidden // 64), mx.bfloat16),
+        ]
+        sizes = [a * b * t.size for (a, b), t in kinds]
+        self.layers, self.experts, self.bytes = layers, experts, sum(sizes)
+        self.slots = size // self.bytes
+        if path.stat().st_size != layers * experts * self.bytes:
+            raise ValueError(
+                f"{path} does not hold the experts of this model: run qwen4_on_ssd.pack"
+            )
+        if self.slots < 4 * experts:
+            raise ValueError(f"the pool needs at least {4 * experts * self.bytes / 1e9:.1f} GB")
+        raw = [mx.zeros((self.slots, s), mx.uint8) for s in sizes]
+        mx.eval(raw)
+        self.arrays = [
+            r.view(t).reshape(self.slots, *shape) for r, (shape, t) in zip(raw, kinds, strict=True)
+        ]
+        mx.eval(self.arrays)
+        self.raw = [np.asarray(r) for r in raw]
+        # Writing through these must change what the GPU reads. MLX does not promise it: check.
+        self.raw[0][0, :4] = (7, 0, 0, 0)
+        if int(self.arrays[0][0, 0, 0]) != 7:
+            raise RuntimeError("this MLX version does not share its memory with the reader")
+        self.reader = Reader(path)
+        self.where: OrderedDict[tuple[int, int], int] = OrderedDict()  # oldest use first
+        self.free = list(range(self.slots))
+        self.loading: dict[tuple[int, int], Load] = {}
+        # while a long prompt is read: what is on its way to each desk
+        self.desks: list[dict[int, Load]] = []
+
+    def _views(self, slot: int) -> Views:
+        """The slot's memory in the order of the file: gate w s b, up w s b, down w s b."""
+        w, s, b, *down = (r[slot] for r in self.raw)
+        half = [(x[: len(x) // 2], x[len(x) // 2 :]) for x in (w, s, b)]
+        return [h[0] for h in half] + [h[1] for h in half] + down
+
+    def _read(self, key: tuple[int, int], slot: int, priority: int) -> Load:
+        return self.reader.add(
+            self._views(slot), (key[0] * self.experts + key[1]) * self.bytes, priority
+        )
+
+    def _room(self) -> int:
+        if self.free:
+            return self.free.pop()
+        return self.where.pop(next(k for k in self.where if k not in self.loading))
+
+    def place(self, layer: int, experts: list[int], priority: int = 0) -> tuple[list[int], int]:
+        """The slot of each expert, and how many were not here. What is missing starts to load."""
+        if self.desks:
+            self.free, self.desks = self.free + list(range(2 * self.experts)), []
+        for e in experts:  # first of all, so that none of them has to leave for another
+            if (layer, e) in self.where:
+                self.where.move_to_end((layer, e))
+        slots, missing = [], 0
+        for e in experts:
+            key = (layer, e)
+            if (slot := self.where.get(key)) is None:
+                slot, missing = self._room(), missing + 1
+                self.loading[key] = self._read(key, slot, priority)
+                self.where[key] = slot
+            slots.append(slot)
+        return slots, missing
+
+    def wait(self, layer: int, experts: list[int]) -> None:
+        for e in experts:
+            if load := self.loading.pop((layer, e), None):
+                load.ready.wait()
+                if load.error:
+                    self.free.append(self.where.pop((layer, e)))
+                    raise load.error
+
+    def tidy(self) -> None:
+        """Forget the loads that have ended (guesses that were wrong)."""
+        for key in [k for k, load in self.loading.items() if load.ready.is_set()]:
+            self.wait(key[0], [key[1]])
+
+    # For many tokens at once MLX has a faster way to multiply, if the experts are few and in
+    # order. Two desks of one whole layer each take turns in the first slots: one is read while the
+    # GPU works on the other.
+
+    def desk(self, layer: int, experts: list[int], priority: int = 0) -> None:
+        """Start to bring experts of a layer to its desk, each to the place of its own number."""
+        if not self.desks:
+            self.wait_all()
+            for key in [k for k, slot in self.where.items() if slot < 2 * self.experts]:
+                del self.where[key]
+            self.free, self.desks = [s for s in self.free if s >= 2 * self.experts], [{}, {}]
+        first, loads = layer % 2 * self.experts, self.desks[layer % 2]
+        for e in experts:
+            if e in loads:
+                continue
+            if (slot := self.where.get((layer, e))) is None:
+                loads[e] = self._read((layer, e), first + e, priority)
+            else:
+                self.where.move_to_end((layer, e))  # its slot must stay until it is copied
+                loads[e] = self.reader.add(self._views(first + e), self._views(slot), priority)
+
+    def take(self, layer: int, experts: list[int]) -> list[mx.array]:
+        """The desk of a layer as soon as these experts, most used first, are on it."""
+        loads, want = self.desks[layer % 2], set(experts)
+        for e, load in loads.items():
+            load.drop = e not in want  # not started yet: do not
+        for e in experts:
+            loads[e].ready.wait()
+            if error := loads[e].error:
+                raise error
+        first = layer % 2 * self.experts
+        return [a[first : first + self.experts] for a in self.arrays]
+
+    def keep(self, layer: int, experts: list[int]) -> None:
+        """Copy the most used experts of a desk to the pool, for the answer that follows.
+        Then clear the desk."""
+        copies, first = [], layer % 2 * self.experts
+        for e in experts[: (self.slots - 2 * self.experts) // self.layers]:
+            if (layer, e) in self.where:
+                self.where.move_to_end((layer, e))
+                continue
+            slot = self._room()
+            copies.append(self.reader.add(self._views(slot), self._views(first + e), -1))
+            self.where[layer, e] = slot
+        for copy in copies:
+            copy.ready.wait()
+        for load in self.desks[layer % 2].values():
+            load.ready.wait()  # a wrong read may still be writing here
+        self.desks[layer % 2] = {}
+
+    def wait_all(self) -> None:
+        for load in self.loading.values():
+            load.ready.wait()
+        self.tidy()
+
+
+class Table:
+    """Rows of quantized tables that stay in the file, read through the page cache."""
+
+    def __init__(self, files: Files, names: list[str], threads: ThreadPoolExecutor):
+        self.threads = threads
+        self.parts: list[Any] = []
+        for kind in ("weight", "scales", "biases"):
+            for name in names:
+                path, start, dtype, shape = files[f"{name}.{kind}"]
+                kind_of = np.uint32 if dtype == "U32" else np.uint16
+                part: Any = np.memmap(path, kind_of, "r", start, tuple(shape))
+                part._mmap.madvise(mmap.MADV_RANDOM)
+                self.parts.append(part)
+        self.names = len(names)
+
+    def start(self, rows: np.ndarray) -> Callable[[], mx.array]:
+        """rows (tokens, tables): begin to read; the result gives (1, tokens, all widths)."""
+
+        def get(some: range) -> list[Any]:
+            # not np.take: that copies the whole table first if it starts at an odd place
+            return [self.parts[p][rows[:, p % self.names]] for p in some]
+
+        jobs = [
+            self.threads.submit(get, range(i, len(self.parts), THREADS))
+            for i in range(min(THREADS, len(self.parts)))
+        ]
+
+        def finish() -> mx.array:
+            parts: list[Any] = [None] * len(self.parts)
+            for i, job in enumerate(jobs):
+                parts[i::THREADS] = job.result()
+            w, s, b = (
+                mx.array(np.stack(parts[k * self.names : (k + 1) * self.names], axis=1))
+                for k in range(3)
+            )
+            return mx.dequantize(
+                w, s.view(mx.bfloat16), b.view(mx.bfloat16), group_size=64, bits=4
+            ).reshape(1, len(rows), -1)
+
+        return finish
+
+
+def plugged_in() -> bool:
+    """This Mac is not running on its battery."""
+    try:
+        power = subprocess.run(["pmset", "-g", "batt"], capture_output=True, text=True, timeout=2)
+    except (OSError, subprocess.SubprocessError):
+        return True
+    return "'Battery Power'" not in power.stdout
+
+
+class Keeper:
+    """Keeps the GPU at full speed.
+
+    Between two layers the GPU has nothing to do for a moment, and macOS then lowers its clock, from
+    1.6 to about 0.4 GHz. So a thread always has a very small piece of work waiting. That makes the
+    words come about a fifth faster and doubles the energy each one takes (19 W more for the whole
+    Mac), so it only runs while words are made, and not on battery."""
+
+    WORK = "for (uint i = 0; i < 4000; i++) { x ^= x << 13; x ^= x >> 17; x ^= x << 5; }"
+
+    def __init__(self) -> None:
+        self.on, self.ended = threading.Event(), False
+        self.thread = threading.Thread(target=self._work, daemon=True)
+        self.thread.start()
+
+    def _work(self) -> None:
+        tick: Any = mx.fast.metal_kernel(
+            name="tick",
+            input_names=["a"],
+            output_names=["o"],
+            source=f"uint x = a[0]; {self.WORK} o[0] = x;",
+        )
+        stream = mx.new_thread_local_stream(mx.gpu)  # else the pieces wait behind the model's work
+        a, sent = mx.array([7], mx.uint32), []
+        while self.on.wait() and not self.ended:
+            a = tick(
+                inputs=[a],
+                grid=(1, 1, 1),
+                threadgroup=(1, 1, 1),
+                output_shapes=[(1,)],
+                output_dtypes=[mx.uint32],
+                stream=stream,
+            )[0]
+            mx.async_eval(a)
+            sent.append(a)
+            if len(sent) > 2:
+                mx.eval(sent.pop(0))
+
+    def __enter__(self) -> None:
+        if plugged_in():
+            self.on.set()
+
+    def __exit__(self, *_: object) -> None:
+        self.on.clear()
+
+    def close(self) -> None:
+        self.ended = True
+        self.on.set()
+        self.thread.join()
+
+
+class Engine:
+    def __init__(
+        self, folder: Path | str, pool_gb: float = 4.5, step: int = 2048, fast_gpu: bool = True
+    ):
+        """`fast_gpu`: more speed for more power, see `Keeper`."""
+        folder = Path(folder)
+        files: Files = {}
+        weights: dict[str, mx.array] = {}
+        config = json.loads((folder / "config.json").read_text())
+        for path in sorted(folder.glob("model-*.safetensors")):
+            with path.open("rb") as f:
+                size = int.from_bytes(f.read(8), "little")
+                for name, m in json.loads(f.read(size)).items():
+                    if name != "__metadata__":
+                        start = 8 + size + m["data_offsets"][0]
+                        files[name] = (path, start, m["dtype"], m["shape"])
+            left = ("switch_mlp", "ngram_embedding", "embed_tokens")
+            loaded = cast(dict[str, mx.array], mx.load(str(path)))
+            weights |= {k: v for k, v in loaded.items() if not any(x in k for x in left)}
+            del loaded  # it would hold all it has read until the pool is there: 0.9 GB
+        c = config["text_config"]
+        # by default MLX keeps every buffer it ever used
+        self.cache_limit = mx.set_cache_limit(int(256e6))
+        self.model = m = Qwen4(config, weights)
+        self.pool = Pool(
+            folder / "experts.bin",
+            m.layers,
+            c["num_experts"],
+            c["hidden_size"],
+            c["moe_intermediate_size"],
+            int(pool_gb * 1e9),
+        )
+        self.threads = threads = ThreadPoolExecutor(THREADS)
+        base = f"model.layers.{m.words_at}.ple.ple_embedding.ngram_embedding."
+        names = [f"{base}{h}" for h in range((c["ngram_size"] - 1) * c["heads_per_ngram"])]
+        self.words = Table(files, names, threads)
+        self.embed = Table(files, ["model.embed_tokens"], threads)
+        self.odd = multipliers(c["vocab_size"], c["ngram_size"])
+        self.sizes = np.array([files[f"{n}.weight"][3][0] for n in names])
+        ends = config.get("eos_token_id", m.eos)
+        self.ends = set(ends if isinstance(ends, list) else [ends])
+        # Tokens of a prompt read at once. 512 instead of 2,048 saves 0.4 GB, but takes 1.8 times
+        # as long.
+        self.step, self.keeper = step, Keeper() if fast_gpu else None
+        self.guess = True
+        self.fast = {
+            k: mx.compile(getattr(m, k)) for k in ("recurrent", "look", "attend", "words", "say")
+        }
+        self.plain = {k: getattr(m, k) for k in self.fast}
+        # nanoseconds the CPU waited for the GPU and for the SSD, and experts not in memory
+        self.spent: Counter[str] = Counter()
+
+    def close(self) -> None:
+        """Ends the threads. The memory comes back when nothing holds this engine any more."""
+        if self.keeper:
+            self.keeper.close()
+        self.pool.reader.close()
+        self.threads.shutdown()
+        mx.set_cache_limit(self.cache_limit)
+
+    def state(self) -> State:
+        return State(self.model.eos)
+
+    def stream(
+        self,
+        ids: list[int],
+        state: State | None = None,
+        count: int = 1 << 20,
+        pick: Callable[[mx.array], mx.array] | None = None,
+    ) -> Iterator[int]:
+        """The words after `ids`, one token at a time, up to `count` or the model's end mark (which
+        is not given). `state` holds what was said before `ids`; give the same one again to go on.
+        `pick` chooses a token from the log-probabilities (1, words), such as mlx_lm's make_sampler;
+        without it the likeliest one is taken."""
+        state = state or self.state()
+        with self.keeper or nullcontext():
+            for i in range(0, len(ids) - 1, self.step):
+                self.read(ids[i : min(i + self.step, len(ids) - 1)], state, answer=False)
+            token = ids[-1]
+            for _ in range(count):
+                out = self.read([token], state)
+                assert out is not None
+                out = out[:, -1]
+                if pick:
+                    token = int(pick(out - mx.logsumexp(out, axis=-1, keepdims=True)))
+                else:
+                    token = int(mx.argmax(out))
+                if token in self.ends:
+                    return
+                yield token
+
+    def read(self, tokens: list[int], state: State, answer: bool = True) -> mx.array | None:
+        """Take in some tokens; returns (1, 1, words): how likely each word is to come next."""
+        m, one, S = self.model, len(tokens) == 1, len(tokens)
+        do = self.fast if one else self.plain
+        words = self.words.start(groups(tokens, state.last, m.eos, self.odd, self.sizes))
+        h = self.embed.start(np.array(tokens)[:, None])()
+        carry, at, later = [mx.tile(h, (1, 1, m.streams))], mx.array(state.n), None
+        for i, L in enumerate(m.L):
+            if i == m.words_at:
+                tail = (
+                    mx.zeros((1, 3 * m.gap, carry[0].shape[-1]), h.dtype)
+                    if state.words is None
+                    else state.words
+                )
+                *carry, state.words = do["words"](m.W, carry, words(), tail)
+            after, s = m.L[min(i + 1, m.layers - 1)], state.layers.get(i)
+            if m.attention[i]:
+                *asked, open_, h, back = do["look"](carry, L, at)
+                s = state.layers.setdefault(i, [None, None, None, None, 0])
+                out = do["attend"](L, after, m.recall(L, s, state.n, *asked), open_, h, back)
+                also = [a for a in s[:4] if a is not None]
+            else:
+                if s is None:
+                    s = [
+                        mx.zeros((1, 3, 2 * m.hk * 128 + m.hv * m.dv), h.dtype),
+                        mx.zeros((1, m.hv, m.dv, 128)),
+                    ]
+                *out, tail, memory = do["recurrent"](carry, L, after, *s)
+                state.layers[i] = also = [tail, memory]
+            ids, h, back, shared, x, share, guess = out
+            mx.async_eval(ids)  # this first: the CPU waits for it
+            if later is not None:
+                # the last guess is long ready, and the GPU has work: look at it now
+                self.expect(i, later)
+            ahead = [guess] if one and self.guess and i + 1 < m.layers else []
+            mx.async_eval(h, back, shared, x, share, also, ahead)
+            t = now()
+            chosen = np.array(ids)
+            self.spent["gpu"] += now() - t
+            if one:
+                slots, later = self.bring(i, chosen, *ahead)
+                carry = [h, back, shared, x, share, slots, *self.pool.arrays]
+            else:
+                carry = [h, back, shared, self.many(i, x, share, chosen)]
+        state.n, state.last = state.n + S, [*state.last, *tokens][-2:]
+        if answer:
+            return do["say"](m.end, carry)
+        mx.eval(carry)
+        return None
+
+    def bring(
+        self, layer: int, chosen: np.ndarray, guess: mx.array | None = None
+    ) -> tuple[mx.array, mx.array | None]:
+        """One token: its experts into the pool. If some are missing there is time to look at the
+        guess for the next layer; if not, it is given back, so that the GPU need not wait."""
+        experts = chosen.ravel().tolist()
+        slots, missing = self.pool.place(layer, experts)
+        if missing and guess is not None:
+            guess = self.expect(layer + 1, guess)
+        t = now()
+        self.pool.wait(layer, experts)
+        self.spent["ssd"] += now() - t
+        self.spent["missing"] += missing
+        self.pool.tidy()
+        return mx.array(np.array(slots, np.uint32).reshape(chosen.shape)), guess
+
+    def expect(self, layer: int, guess: mx.array) -> None:
+        """Read what a layer will probably choose, behind everything that is needed now."""
+        top = self.model.top
+        self.pool.place(
+            layer, np.argpartition(-np.array(guess).ravel(), top - 1)[:top].tolist(), priority=1
+        )
+
+    def many(self, layer: int, x: mx.array, share: mx.array, chosen: np.ndarray) -> mx.array:
+        """Many tokens: their experts' answers, weighed and added up. Rows are sorted by expert."""
+        m, pool, (_, S, top) = self.model, self.pool, chosen.shape
+        flat = chosen.ravel()
+        used, uses = np.unique(flat, return_counts=True)
+        used = used[np.argsort(-uses, kind="stable")].tolist()
+        t, long = now(), S >= DESK
+        if long:
+            pool.desk(layer, used)
+            if S >= AHEAD and layer + 1 < m.layers:
+                pool.desk(layer + 1, list(range(pool.experts)), priority=1)
+            bank, where = pool.take(layer, used), np.arange(pool.experts)
+        else:
+            bank, where = pool.arrays, np.zeros(pool.experts, np.int64)
+            where[used] = pool.place(layer, used)[0]
+            pool.wait(layer, used)
+        self.spent["ssd"] += now() - t
+        order = np.argsort(flat, kind="stable")
+        back = np.empty_like(order)
+        back[order] = np.arange(len(order))
+        rows = x.reshape(S, 1, -1)[mx.array(order // top)]
+        out = m.experts(rows, mx.array(where[flat[order]].astype(np.uint32)), bank, ordered=True)
+        out = out[mx.array(back)].reshape(1, S, top, -1)
+        out = (out * share[..., None]).sum(axis=-2).astype(x.dtype)
+        if long:
+            mx.eval(out)
+            pool.keep(layer, used)
+        return out

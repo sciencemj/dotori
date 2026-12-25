@@ -1,0 +1,26 @@
+[project]
+name = "qwen4-on-ssd"
+version = "0.1.0"
+description = "Run Qwen4-35B-A3B on an Apple Silicon Mac in about 6.5 GB of memory, with its experts on the SSD"
+readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
+requires-python = ">=3.12"
+dependencies = ["mlx>=0.32.5", "mlx-lm>=0.32.2", "numpy>=2", "huggingface-hub>=1"]
+
+[project.scripts]
+qwen4-on-ssd = "qwen4_on_ssd.cli:main"
+
+[dependency-groups]
+dev = ["pytest>=9", "ruff>=0.14"]
+
+[build-system]
+requires = ["uv_build>=0.9,<1"]
+build-backend = "uv_build"
+
+[tool.ruff]
+line-length = 100
+extend-exclude = ["tools"]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "B", "UP"]

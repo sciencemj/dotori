@@ -1,0 +1,460 @@
+"""The arithmetic of Qwen4-35B-A3B for one text at a time, cut where the experts come in.
+
+A layer is: mix the four streams into one, look back (30 layers keep a running memory, 10 use
+attention), mix again, and let a router choose 8 of 256 experts. The engine (engine.py) has
+to fetch those from the SSD, so everything between two choices is one function here (`recurrent`,
+`look` + `attend`), which MLX compiles into a few GPU steps. Matrices that multiply the same input
+are stored as one, which gives the same numbers in a third of the steps."""
+
+# MLX leaves many of its types open, and on Linux, where CI checks them, it is not installed.
+# The rest of this module is strict.
+# pyright: reportMissingImports=false, reportMissingTypeStubs=false, reportUnknownMemberType=false
+# pyright: reportUnknownVariableType=false, reportUnknownArgumentType=false
+# pyright: reportUnknownParameterType=false, reportUnknownLambdaType=false
+
+import math
+from typing import Any
+
+import mlx.core as mx
+import mlx.nn as nn
+import numpy as np
+
+EPS = 1e-6
+
+# One value row of the memory (128 numbers) is shared by 4 threads: a SIMD group of 32 does 8 rows.
+MEMORY: Any = mx.fast.metal_kernel(
+    name="qwen4_memory",
+    input_names=["q", "k", "v", "keep", "learn", "old", "steps"],
+    output_names=["y", "now"],
+    header="""
+        // Pairs of pairs: the order decides the rounding.
+        inline float total(thread const float* p) {
+            float a = ((p[0] + p[1]) + (p[2] + p[3])) + ((p[4] + p[5]) + (p[6] + p[7]));
+            a += metal::simd_shuffle_xor(a, 1);
+            return a + metal::simd_shuffle_xor(a, 2);
+        }
+    """,
+    source="""
+        const uint lane = thread_index_in_simdgroup, quarter = (lane & 3) * 32;
+        const uint head = thread_position_in_grid.z, row = thread_position_in_grid.y * 8 + lane / 4;
+        const uint from = head / (HV / HK) * 128 + quarter;
+        const uint at = (head * DV + row) * 128 + quarter;
+        float s[32], part[8];
+        for (uint i = 0; i < 32; i++) s[i] = old[at + i];
+        for (uint t = 0; t < uint(steps); t++) {
+            const device auto* qt = q + t * HK * 128 + from;
+            const device auto* kt = k + t * HK * 128 + from;
+            const float g = keep[t * HV + head];
+            for (uint p = 0; p < 8; p++) {
+                float a = 0;
+                for (uint i = p * 4; i < p * 4 + 4; i++) {
+                    s[i] = s[i] * g;
+                    a += s[i] * float(kt[i]);
+                }
+                part[p] = a;
+            }
+            const float want = float(v[(t * HV + head) * DV + row]);
+            const float d = (want - total(part)) * float(learn[t * HV + head]);
+            for (uint p = 0; p < 8; p++) {
+                float a = 0;
+                for (uint i = p * 4; i < p * 4 + 4; i++) {
+                    s[i] = s[i] + float(kt[i]) * d;
+                    a += s[i] * float(qt[i]);
+                }
+                part[p] = a;
+            }
+            const float out = total(part);
+            if ((lane & 3) == 0) y[(t * HV + head) * DV + row] = T(out);
+        }
+        for (uint i = 0; i < 32; i++) now[at + i] = s[i];
+    """,
+)
+
+
+def times(x: mx.array, w: list[mx.array]) -> mx.array:
+    return mx.quantized_matmul(x, *w, transpose=True, group_size=64, bits=4)
+
+
+def grow(buffer: Any, used: int, new: mx.array) -> mx.array:
+    """`new` written behind the `used` rows of the buffer (rows are the last axis but one; None if
+    there is no buffer yet), with room for more."""
+    end = used + new.shape[-2]
+    if buffer is None or end > buffer.shape[-2]:
+        room = mx.zeros((*new.shape[:-2], (end // 256 + 1) * 256 - used, new.shape[-1]), new.dtype)
+        buffer = room if buffer is None else mx.concatenate([buffer[..., :used, :], room], axis=-2)
+    buffer[..., used:end, :] = new
+    return buffer
+
+
+class State:
+    """What the model remembers of one text. It cannot go back: the memories cannot be undone."""
+
+    def __init__(self, eos: int):
+        self.n = 0  # tokens read
+        self.last = [eos, eos]
+        # recurrent: tail of the convolution, memory; attention: see `recall`
+        self.layers: dict[int, list[Any]] = {}
+        self.words: mx.array | None = None  # tail of the n-gram layer's convolution
+
+
+class Qwen4:
+    def __init__(self, config: dict[str, Any], weights: dict[str, mx.array]):
+        c = config["text_config"]
+        if (c["linear_key_head_dim"], c["linear_conv_kernel_dim"], c["output_gate_type"]) != (
+            128,
+            4,
+            "sigmoid",
+        ):
+            raise ValueError("not the Qwen4 this engine was written for")
+        self.d, self.streams, self.low, self.layers = (
+            c["hidden_size"],
+            c["hc_count"],
+            c["hc_lowrank"],
+            c["num_hidden_layers"],
+        )
+        self.hk, self.hv, self.dv = (
+            c["linear_num_key_heads"],
+            c["linear_num_value_heads"],
+            c["linear_value_head_dim"],
+        )
+        self.heads, self.kv, self.hd = (
+            c["num_attention_heads"],
+            c["num_key_value_heads"],
+            c["head_dim"],
+        )
+        self.top, self.hidden = c["num_experts_per_tok"], c["moe_intermediate_size"]
+        self.ih, self.id = c["indexer_n_heads"], c["indexer_head_dim"]
+        self.block, self.budget = c["indexer_compress_ratio"], c["indexer_budget"]
+        self.rope: dict[str, Any] = {
+            "dims": int(self.hd * c["partial_rotary_factor"]),
+            "traditional": False,
+            "base": float(c["rope_parameters"]["rope_theta"]),
+        }
+        self.eos = c["eos_token_id"]
+        self.attention = [t == "full_attention" for t in c["layer_types"]]
+        (words,) = c["ple_layer_ids"]
+        self.words_at, self.gap = words - 1, c["ngram_size"]
+
+        def get(name: str) -> mx.array:
+            return weights.pop(f"model.{name}")
+
+        def matrix(*names: str) -> list[mx.array]:
+            """Matrices with the same input as one, filled up to whole eights of rows: for those MLX
+            has a faster kernel, and the reference (mlx-lm), which multiplies them one by one, gets
+            most of its numbers from that one too."""
+            out: list[mx.array] = []
+            for kind in ("weight", "scales", "biases"):
+                parts = [weights.pop(f"{n}.{kind}") for n in names]
+                rows = sum(p.shape[0] for p in parts)
+                pad = -rows % 8 if len(names) > 1 else 0
+                out.append(
+                    mx.concatenate([*parts, mx.zeros((pad, parts[0].shape[1]), parts[0].dtype)])
+                )
+            return out
+
+        def mixer(name: str) -> list[Any]:
+            at = f"model.{name}hyper_connection"
+            at = at if f"{at}.hc_norm.weight" in weights else f"{at}_mixer"
+            return [
+                weights.pop(f"{at}.hc_norm.weight"),
+                matrix(f"{at}.input_mix_weight_down"),
+                matrix(f"{at}.input_mix_weight_up"),
+            ]
+
+        self.L: list[dict[str, Any]] = []
+        for i, attention in enumerate(self.attention):
+            at = f"layers.{i}."
+            if attention:
+                a = f"model.{at}self_attn."
+                w = [
+                    matrix(f"{a}q_proj", f"{a}k_proj", f"{a}v_proj", f"{a}indexer.index_qk_proj"),
+                    get(f"{at}self_attn.q_norm.weight"),
+                    get(f"{at}self_attn.k_norm.weight"),
+                    get(f"{at}self_attn.indexer.q_layernorm.weight"),
+                    get(f"{at}self_attn.indexer.k_layernorm.weight"),
+                    matrix(f"{a}o_proj"),
+                ]
+            else:
+                a = f"model.{at}linear_attn."
+                w = [
+                    matrix(f"{a}in_proj_qkv", f"{a}in_proj_z", f"{a}in_proj_b", f"{a}in_proj_a"),
+                    get(f"{at}linear_attn.conv1d.weight"),
+                    mx.exp(get(f"{at}linear_attn.A_log").astype(mx.float32)),
+                    get(f"{at}linear_attn.dt_bias"),
+                    get(f"{at}linear_attn.norm.weight"),
+                    matrix(f"{a}out_proj"),
+                ]
+            m = f"model.{at}mlp.shared_expert"
+            self.L.append(
+                {
+                    "back": w,
+                    "mix": mixer(f"{at}attn_"),
+                    "mix2": mixer(f"{at}mlp_"),
+                    "gate": get(f"{at}mlp.gate.weight").astype(mx.float32),
+                    "shared": [
+                        matrix(f"{m}.gate_proj", f"{m}.up_proj", f"{m}_gate"),
+                        matrix(f"{m}.down_proj"),
+                    ],
+                }
+            )
+        p = f"model.layers.{self.words_at}.ple."
+        self.W = [
+            matrix(f"{p}key_proj", f"{p}value_proj"),
+            *(
+                weights.pop(f"{p}{n}.weight")
+                for n in ("norm_key", "norm_query", "norm_conv", "conv1d")
+            ),
+        ]
+        self.end = [
+            mixer(""),
+            [weights.pop(f"lm_head.{k}") for k in ("weight", "scales", "biases")],
+        ]
+        if weights:
+            raise ValueError(f"unexpected weights: {sorted(weights)[:4]}")
+        mx.eval(self.L, self.W, self.end)
+
+    # ---- parts
+
+    def norm(self, x: mx.array, weight: mx.array) -> mx.array:
+        """Each stream by itself."""
+        return (
+            mx.fast.rms_norm(x.reshape(*x.shape[:-1], self.streams, self.d), None, EPS).reshape(
+                x.shape
+            )
+            * weight
+        )
+
+    def mix(self, m: list[Any], h: mx.array) -> tuple[mx.array, mx.array]:
+        """Four streams into one, and how much of the answer goes back to each."""
+        weight, down, up = m
+        n = self.norm(h, weight)
+        low = times(n, down)
+        w = mx.sigmoid(times(nn.silu(low[..., : self.low] / self.streams), up))
+        split = (*h.shape[:-1], self.streams, self.d)
+        back = 2 * mx.sigmoid(low[..., self.low : self.low + self.streams] / self.streams)
+        return (w.reshape(split) * n.reshape(split)).mean(axis=-2), back
+
+    def add(self, h: mx.array, x: mx.array, back: mx.array) -> mx.array:
+        return h + (x[..., None, :] * back[..., None]).reshape(h.shape)
+
+    def experts(
+        self, x: mx.array, slots: mx.array, bank: list[mx.array], ordered: bool = False
+    ) -> mx.array:
+        """x (..., 1, d) through the expert in each slot; gate and up lie in one matrix."""
+        how: dict[str, Any] = {
+            "rhs_indices": slots,
+            "transpose": True,
+            "group_size": 64,
+            "bits": 4,
+            "sorted_indices": ordered,
+        }
+        w, s, b, down, down_s, down_b = bank
+        gate, up = mx.split(mx.gather_qmm(x, w, s, b, **how), 2, axis=-1)
+        return mx.gather_qmm(nn.silu(gate) * up, down, down_s, down_b, **how)
+
+    def finish(self, c: list[mx.array]) -> mx.array:
+        """The end of the layer before: its experts' answers go into the streams."""
+        if len(c) == 1:  # there was none
+            return c[0]
+        h, back, shared, x, *rest = c
+        if rest:  # one token: the experts run in here
+            share, slots, *bank = rest
+            out = self.experts(mx.expand_dims(x, (-2, -3)), slots, bank).squeeze(-2)
+            x = (out * share[..., None]).sum(axis=-2).astype(h.dtype)
+        return self.add(h, x + shared, back)
+
+    def choose(self, L: dict[str, Any], after: dict[str, Any], h: mx.array) -> list[mx.array]:
+        """Second half of a layer up to its experts, and a guess at the next layer's choice."""
+        x, back = self.mix(L["mix2"], h)
+        logits = x.astype(mx.float32) @ L["gate"].T
+        ids = mx.argpartition(-logits, self.top - 1, axis=-1)[..., : self.top]
+        share = mx.softmax(mx.take_along_axis(logits, ids, axis=-1), axis=-1)
+        gate, up, weigh, _ = mx.split(
+            times(x, L["shared"][0]), [self.hidden, 2 * self.hidden, 2 * self.hidden + 1], axis=-1
+        )
+        shared = mx.sigmoid(weigh) * times(nn.silu(gate) * up, L["shared"][1])
+        guess = self.mix(after["mix2"], h[:, -1:])[0].astype(mx.float32) @ after["gate"].T
+        return [ids, h, back, shared, x, share, guess]
+
+    # ---- layers
+
+    def recurrent(
+        self,
+        c: list[mx.array],
+        L: dict[str, Any],
+        after: dict[str, Any],
+        tail: mx.array,
+        memory: mx.array,
+    ) -> list[mx.array]:
+        h = self.finish(c)
+        x, back = self.mix(L["mix"], h)
+        w, conv, decay, bias, norm, out = L["back"]
+        S, wide = x.shape[1], (2 * self.hk * 128) + self.hv * self.dv
+        new, z, b, a = mx.split(
+            times(x, w),
+            [wide, wide + self.hv * self.dv, wide + self.hv * self.dv + self.hv],
+            axis=-1,
+        )
+        new = mx.concatenate([tail, new], axis=1)
+        q, k, v = mx.split(
+            nn.silu(mx.conv1d(new, conv, groups=wide)), [self.hk * 128, 2 * self.hk * 128], axis=-1
+        )
+        q = mx.fast.rms_norm(q.reshape(1, S, self.hk, 128), None, EPS / 128) * (1 / 128)
+        k = mx.fast.rms_norm(k.reshape(1, S, self.hk, 128), None, EPS / 128) * 128**-0.5
+        y, memory = MEMORY(
+            inputs=[q, k, v, mx.exp(-decay * nn.softplus(a + bias)), mx.sigmoid(b), memory, S],
+            template=[("T", x.dtype), ("HK", self.hk), ("HV", self.hv), ("DV", self.dv)],
+            grid=(32, self.dv // 8, self.hv),
+            threadgroup=(32, min(2, self.dv // 8), 1),
+            output_shapes=[(1, S, self.hv, self.dv), memory.shape],
+            output_dtypes=[x.dtype, mx.float32],
+        )
+        y = mx.fast.rms_norm(y, norm, EPS) * mx.sigmoid(z.astype(mx.float32)).reshape(y.shape)
+        h = self.add(h, times(y.astype(x.dtype).reshape(1, S, -1), out), back)
+        return [*self.choose(L, after, h), mx.contiguous(new[:, -3:]), memory]
+
+    def look(self, c: list[mx.array], L: dict[str, Any], at: mx.array) -> list[mx.array]:
+        """An attention layer up to its questions and keys."""
+        h = self.finish(c)
+        x, back = self.mix(L["mix"], h)
+        w, qn, kn, iqn, *_ = L["back"]
+        S, full, kv = x.shape[1], 2 * self.heads * self.hd, self.kv * self.hd
+        q, k, v, iq, ik = mx.split(
+            times(x, w),
+            [full, full + kv, full + 2 * kv, full + 2 * kv + self.ih * self.id],
+            axis=-1,
+        )
+        q, open_ = mx.split(q.reshape(1, S, self.heads, -1), 2, axis=-1)
+        turn = lambda y, weight, n: mx.fast.rope(  # noqa: E731
+            mx.fast.rms_norm(y.reshape(1, S, n, -1), weight, EPS).transpose(0, 2, 1, 3),
+            **self.rope,
+            scale=1.0,
+            offset=at,
+        )
+        v = v.reshape(1, S, self.kv, -1).transpose(0, 2, 1, 3)
+        return [
+            turn(q, qn, self.heads),
+            turn(k, kn, self.kv),
+            v,
+            turn(iq, iqn, self.ih),
+            ik,
+            open_.reshape(1, S, -1),
+            h,
+            back,
+        ]
+
+    def attend(
+        self,
+        L: dict[str, Any],
+        after: dict[str, Any],
+        y: mx.array,
+        open_: mx.array,
+        h: mx.array,
+        back: mx.array,
+    ) -> list[mx.array]:
+        y = y.transpose(0, 2, 1, 3).reshape(open_.shape) * mx.sigmoid(open_)
+        return self.choose(L, after, self.add(h, times(y, L["back"][5]), back))
+
+    def recall(
+        self,
+        L: dict[str, Any],
+        s: list[Any],
+        n: int,
+        q: mx.array,
+        k: mx.array,
+        v: mx.array,
+        iq: mx.array,
+        ik: mx.array,
+    ) -> mx.array:
+        """Attention over what was read before. Beyond `budget` tokens each question reads only the
+        512 blocks of 4 tokens whose keys fit it best, and its own block.
+        s: keys, values, block-choosing keys, one key a block, blocks."""
+        S, r = q.shape[2], self.block
+        s[0], s[1], s[2] = grow(s[0], n, k), grow(s[1], n, v), grow(s[2], n, ik)
+        n += S
+        scale = self.hd**-0.5
+        if n <= self.budget:
+            return mx.fast.scaled_dot_product_attention(
+                q, s[0][:, :, :n], s[1][:, :, :n], scale=scale, mask="causal" if S > 1 else None
+            )
+        blocks = n // r
+        if blocks > s[4]:
+            mean = (
+                s[2][:, s[4] * r : blocks * r]
+                .reshape(1, blocks - s[4], r, -1)
+                .astype(mx.float32)
+                .mean(axis=2)
+                .astype(ik.dtype)
+            )
+            key = mx.fast.rope(
+                mx.fast.rms_norm(mean, L["back"][4], EPS), **self.rope, scale=float(r), offset=s[4]
+            )
+            s[3], s[4] = grow(s[3], s[4], key), blocks
+        score = mx.maximum(
+            iq.astype(mx.float32) @ s[3][:, None, :blocks].astype(mx.float32).swapaxes(-1, -2), 0
+        ).sum(axis=1)
+        past = (
+            n - S + 1 + mx.arange(S)[:, None]
+        ) // r  # blocks that end before or at each question
+        score = mx.where(mx.arange(blocks) < past, score, -mx.inf)
+        best = mx.argpartition(-score, self.budget // r - 1, axis=-1)[..., : self.budget // r]
+        fits = mx.take_along_axis(score, best, axis=-1) > -mx.inf
+        read = mx.concatenate([mx.where(fits, best, blocks + 1), past[None]], axis=-1)
+        read = (read[..., None] * r + mx.arange(r)).reshape(1, S, -1)
+        fits = read <= mx.arange(n - S, n)[:, None]
+        if S == 1:
+            rows = mx.minimum(read[0, 0], n - 1)
+            return mx.fast.scaled_dot_product_attention(
+                q, s[0][:, :, rows], s[1][:, :, rows], scale=scale, mask=fits[:, None]
+            )
+        mask = mx.put_along_axis(
+            mx.zeros((1, S, n + 1), mx.bool_), mx.where(fits, read, n), mx.array(True), axis=-1
+        )
+        return mx.fast.scaled_dot_product_attention(
+            q, s[0][:, :, :n], s[1][:, :, :n], scale=scale, mask=mask[:, None, :, :n]
+        )
+
+    def words(
+        self, W: list[Any], c: list[mx.array], table: mx.array, tail: mx.array
+    ) -> list[mx.array]:
+        """What the table of word groups says about the last three tokens, before its layer."""
+        h = self.finish(c)
+        w, kn, qn, cn, conv = W
+        key, value = mx.split(times(table, w), [h.shape[-1]], axis=-1)
+        split = (*h.shape[:-1], self.streams, self.d)
+        fit = (self.norm(key, kn).reshape(split) * self.norm(h, qn).reshape(split)).sum(
+            axis=-1, keepdims=True
+        ) / math.sqrt(self.d)
+        fit = mx.sqrt(mx.maximum(mx.abs(fit), 1e-6)) * mx.sign(fit)
+        found = (mx.sigmoid(fit) * value[..., None, :]).reshape(h.shape)
+        new = mx.concatenate([tail, self.norm(found, cn)], axis=1)
+        out = found + nn.silu(mx.conv1d(new, conv, dilation=self.gap, groups=h.shape[-1]))
+        return [h + out, mx.contiguous(new[:, -3 * self.gap :])]
+
+    def say(self, end: list[Any], c: list[mx.array]) -> mx.array:
+        """How likely each word is to come next (not normalized)."""
+        return times(self.mix(end[0], self.finish(c)[:, -1:])[0], end[1])
+
+
+def multipliers(vocabulary: int, count: int, seed: int = 1234) -> np.ndarray:
+    """The odd numbers the model was trained with to hash groups of tokens (splitmix64)."""
+    top, step = (1 << 64) - 1, 0x9E3779B97F4A7C15
+    half, out = max(1, ((1 << 63) - 1) // vocabulary // 2), list[int]()
+    for i in range(count):
+        v = (seed + step * (i + 2)) & top
+        v = ((v ^ (v >> 30)) * 0xBF58476D1CE4E5B9) & top
+        v = ((v ^ (v >> 27)) * 0x94D049BB133111EB) & top
+        out.append(2 * ((v ^ (v >> 31)) % half) + 1)
+    return np.array(out, np.int64)
+
+
+def groups(
+    tokens: list[int], before: list[int], eos: int, odd: np.ndarray, sizes: np.ndarray
+) -> np.ndarray:
+    """The table rows (tokens, tables) for each token with the one and the two before it."""
+    t = np.array([*before, *tokens], np.int64)
+    one, two = t[1:-1], t[:-2]
+    pair = (t[2:] * odd[0]) ^ (one * odd[1])
+    three = pair ^ (np.where(one == eos, eos, two) * odd[2])
+    half = len(sizes) // 2
+    return np.concatenate([pair[:, None] % sizes[:half], three[:, None] % sizes[half:]], axis=1)
