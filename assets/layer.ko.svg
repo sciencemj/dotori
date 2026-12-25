@@ -1,0 +1,37 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 840 396" width="840" height="396" xml:lang="ko" font-family="system-ui,-apple-system,'Segoe UI','Apple SD Gothic Neo','Malgun Gothic','Noto Sans CJK KR','Noto Sans KR',sans-serif">
+<path fill="#241c17" d="M8 0H832V4H836V8H840V388H836V392H832V396H8V392H4V388H0V8H4V4H8z"/>
+<text x="32" y="42" fill="#fbf1e3" font-size="19" font-weight="600">층 하나를 계산하는 동안 일어나는 일</text>
+<text x="32" y="111" fill="#fbf1e3" font-size="15" font-weight="600">GPU</text>
+<text x="32" y="191" fill="#fbf1e3" font-size="15" font-weight="600">풀</text>
+<text x="32" y="297" fill="#fbf1e3" font-size="15" font-weight="600">SSD</text>
+<path fill="#43362e" d="M32 156h776v1h-776z"/>
+<path fill="#43362e" d="M32 236h776v1h-776z"/>
+<path fill="#43362e" d="M32 348h776v1h-776z"/>
+<path fill="#43362e" d="M602 78h2v270h-2z"/>
+<path fill="#a5917f" d="M92 78h82v56h-82z"/><text x="133" y="102" fill="#241c17" font-size="14" text-anchor="middle">11층의</text><text x="133" y="120" fill="#241c17" font-size="14" text-anchor="middle">전문가 8개</text>
+<path fill="#cf8233" d="M176 78h118v56h-118z"/><text x="235" y="102" fill="#241c17" font-size="14" text-anchor="middle">12층이 쓸</text><text x="235" y="120" fill="#241c17" font-size="14" text-anchor="middle">8개를 고름</text>
+<path fill="#cf8233" d="M296 78h74v56h-74z"/><text x="333" y="102" fill="#241c17" font-size="14" text-anchor="middle">공용</text><text x="333" y="120" fill="#241c17" font-size="14" text-anchor="middle">전문가</text>
+<path fill="#4f93d8" d="M372 78h92v56h-92z"/><text x="418" y="102" fill="#241c17" font-size="14" text-anchor="middle">13층이 고를</text><text x="418" y="120" fill="#241c17" font-size="14" text-anchor="middle">8개 예측</text>
+<text x="534" y="102" fill="#c9b8a6" font-size="14" text-anchor="middle">아주 작은 일로</text><text x="534" y="120" fill="#c9b8a6" font-size="14" text-anchor="middle">클럭 유지</text>
+<path fill="#cf8233" d="M604 78h84v56h-84z"/><text x="646" y="102" fill="#241c17" font-size="14" text-anchor="middle">12층의</text><text x="646" y="120" fill="#241c17" font-size="14" text-anchor="middle">전문가 8개</text>
+<path fill="#4f93d8" d="M690 78h118v56h-118z"/><text x="749" y="102" fill="#241c17" font-size="14" text-anchor="middle">13층이 쓸</text><text x="749" y="120" fill="#241c17" font-size="14" text-anchor="middle">8개를 고름</text>
+<path fill="#c9b8a6" d="M307 136h2V167h4l-5 9l-5 -9h4z"/>
+<path fill="#43362e" d="M302 180h12v12h-12z"/><path fill="#43362e" d="M316 180h12v12h-12z"/><path fill="#cf8233" d="M330 180h12v12h-12z"/><path fill="#cf8233" d="M344 180h12v12h-12z"/><path fill="#cf8233" d="M358 180h12v12h-12z"/><path fill="#cf8233" d="M372 180h12v12h-12z"/><path fill="#cf8233" d="M386 180h12v12h-12z"/><path fill="#cf8233" d="M400 180h12v12h-12z"/><text x="334" y="213" fill="#c9b8a6" font-size="14">2개 없음</text>
+<path fill="#c9b8a6" d="M314 196h2V297h4l-5 9l-5 -9h4z"/>
+<path fill="#cf8233" d="M302 310h268v12h-268z"/>
+<path fill="#cf8233" d="M302 326h300v12h-300z"/>
+<text x="612" y="329" fill="#c9b8a6" font-size="14">먼저: 12층에 필요한 것</text>
+<path fill="#c9b8a6" d="M473 136h2V167h4l-5 9l-5 -9h4z"/>
+<path fill="#43362e" d="M468 180h12v12h-12z"/><path fill="#43362e" d="M482 180h12v12h-12z"/><path fill="#43362e" d="M496 180h12v12h-12z"/><path fill="#4f93d8" d="M510 180h12v12h-12z"/><path fill="#4f93d8" d="M524 180h12v12h-12z"/><path fill="#4f93d8" d="M538 180h12v12h-12z"/><path fill="#4f93d8" d="M552 180h12v12h-12z"/><path fill="#4f93d8" d="M566 180h12v12h-12z"/><text x="514" y="213" fill="#c9b8a6" font-size="14">3개 없음</text>
+<path fill="#c9b8a6" d="M487 196h2V241h4l-5 9l-5 -9h4z"/>
+<path fill="#4f93d8" d="M476 254h164v12h-164z"/>
+<path fill="#4f93d8" d="M476 270h200v12h-200z"/>
+<path fill="#4f93d8" d="M476 286h182v12h-182z"/>
+<text x="690" y="277" fill="#c9b8a6" font-size="14">그다음: 예측한 것</text>
+<path fill="#fbf1e3" d="M176 68h18v18h-18z"/><text x="185" y="82" fill="#241c17" font-size="14" text-anchor="middle">1</text>
+<path fill="#fbf1e3" d="M278 177h18v18h-18z"/><text x="287" y="191" fill="#241c17" font-size="14" text-anchor="middle">2</text>
+<path fill="#fbf1e3" d="M296 68h18v18h-18z"/><text x="305" y="82" fill="#241c17" font-size="14" text-anchor="middle">3</text>
+<path fill="#fbf1e3" d="M444 177h18v18h-18z"/><text x="453" y="191" fill="#241c17" font-size="14" text-anchor="middle">4</text>
+<path fill="#fbf1e3" d="M604 68h18v18h-18z"/><text x="613" y="82" fill="#241c17" font-size="14" text-anchor="middle">5</text>
+<text x="32" y="374" fill="#c9b8a6" font-size="14">시간은 왼쪽에서 오른쪽으로. 실제 비율이 아닌 예시</text>
+</svg>
