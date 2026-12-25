@@ -34,7 +34,7 @@ from typing import Any, cast
 import mlx.core as mx
 import numpy as np
 
-from dotori.model import Qwen4, State, groups, multipliers
+from dotori.model import FEW, Qwen4, State, groups, multipliers
 from dotori.pictures import Picture, Spot, positions, see
 
 THREADS = 8
@@ -404,7 +404,8 @@ class Engine:
         # rows of the word groups of the next piece of a long text, and what brings them
         self.early: tuple[np.ndarray, Callable[[], mx.array]] | None = None
         self.fast = {
-            k: mx.compile(getattr(m, k)) for k in ("recurrent", "look", "attend", "words", "say")
+            k: mx.compile(getattr(m, k))
+            for k in ("recurrent", "look", "attend", "words", "say", "tell")
         }
         self.plain = {k: getattr(m, k) for k in self.fast}
         # nanoseconds the CPU waited for the GPU and for the SSD, and experts not in memory
@@ -498,8 +499,20 @@ class Engine:
         """Take in some tokens; returns (1, 1, words): how likely each word is to come next.
         `coming` are the tokens that will be read next: what the SSD has about them is fetched
         meanwhile."""
-        m, one, S = self.model, len(tokens) == 1, len(tokens)
-        do = self.fast if one else self.plain
+        carry = self.layers(tokens, state, coming)
+        if answer:
+            return (self.fast if len(tokens) <= FEW else self.plain)["say"](self.model.end, carry)
+        mx.eval(carry)
+        return None
+
+    def layers(
+        self, tokens: Sequence[int | Spot], state: State, coming: Sequence[int | Spot] = ()
+    ) -> list[mx.array]:
+        """All but the end of `read`."""
+        m, S = self.model, len(tokens)
+        few, each = S <= FEW, 1 < S <= FEW
+        steps: dict[int, list[mx.array]] = {}
+        do = self.fast if few else self.plain
         numbers, at, places = self.numbers(tokens), mx.array(state.at), state.places
         shown = any(isinstance(t, Spot) for t in tokens)
         last = [*state.last, *numbers][-2:]
@@ -520,6 +533,7 @@ class Engine:
         else:
             state.at += S
         carry, later = [mx.tile(h, (1, 1, m.streams))], None
+        tails = h  # of the word groups, soon
         for i, L in enumerate(m.L):
             if i == m.words_at:
                 tail = (
@@ -527,14 +541,15 @@ class Engine:
                     if state.words is None
                     else state.words
                 )
-                *carry, state.words = do["words"](m.W, carry, words(), tail)
+                *carry, tails = do["words"](m.W, carry, words(), tail)
+                state.words = tails[:, -3 * m.gap :] if each else tails
                 if coming:
                     rows = groups(self.numbers(coming), last, m.eos, self.odd, self.sizes)
                     self.early = rows, self.words.start(rows)
             after, s = m.L[min(i + 1, m.layers - 1)], state.layers.get(i)
             if m.attention[i]:
                 *asked, open_, h, back = do["look"](carry, L, at)
-                s = state.layers.setdefault(i, [None, None, None, None, 0])
+                s = state.layers.setdefault(i, [None, None, None, None, 0, None])
                 out = do["attend"](
                     L, after, m.recall(L, s, state.n, *asked, places), open_, h, back
                 )
@@ -546,33 +561,35 @@ class Engine:
                         mx.zeros((1, m.hv, m.dv, 128)),
                     ]
                 *out, tail, memory = do["recurrent"](carry, L, after, *s)
-                state.layers[i] = also = [tail, memory]
+                also = [tail, memory]
+                if each:
+                    steps[i] = also
+                    also = [*also, tail[:, -3:], memory[-1:]]
+                state.layers[i] = also[-2:]
             ids, h, back, shared, x, share, guess = out
             mx.async_eval(ids)  # this first: the CPU waits for it
             if later is not None:
                 # the last guess is long ready, and the GPU has work: look at it now
                 self.expect(i, later)
-            ahead = [guess] if one and self.guess and i + 1 < m.layers else []
+            ahead = [guess] if few and self.guess and i + 1 < m.layers else []
             mx.async_eval(h, back, shared, x, share, also, ahead)
             t = now()
             chosen = np.array(ids)
             self.spent["gpu"] += now() - t
-            if one:
+            if few:
                 slots, later = self.bring(i, chosen, *ahead)
                 carry = [h, back, shared, x, share, slots, *self.pool.arrays]
             else:
                 carry = [h, back, shared, self.many(i, x, share, chosen)]
+        state.steps = (numbers, state.last, tails, steps) if each else None
         state.n, state.last = state.n + S, last
-        if answer:
-            return do["say"](m.end, carry)
-        mx.eval(carry)
-        return None
+        return carry
 
     def bring(
         self, layer: int, chosen: np.ndarray, guess: mx.array | None = None
     ) -> tuple[mx.array, mx.array | None]:
-        """One token: its experts into the pool. If some are missing there is time to look at the
-        guess for the next layer; if not, it is given back, so that the GPU need not wait."""
+        """A few tokens: their experts into the pool. If some are missing there is time to look at
+        the guess for the next layer; if not, it is given back, so that the GPU need not wait."""
         experts = chosen.ravel().tolist()
         slots, missing = self.pool.place(layer, experts)
         if missing and guess is not None:
@@ -587,9 +604,8 @@ class Engine:
     def expect(self, layer: int, guess: mx.array) -> None:
         """Read what a layer will probably choose, behind everything that is needed now."""
         top = self.model.top
-        self.pool.place(
-            layer, np.argpartition(-np.array(guess).ravel(), top - 1)[:top].tolist(), priority=1
-        )
+        likely = np.argpartition(-np.array(guess)[0], top - 1, axis=-1)[:, :top]
+        self.pool.place(layer, likely.ravel().tolist(), priority=1)
 
     def many(self, layer: int, x: mx.array, share: mx.array, chosen: np.ndarray) -> mx.array:
         """Many tokens: their experts' answers, weighed and added up. Rows are sorted by expert."""

@@ -23,6 +23,7 @@ import mlx.nn as nn
 import numpy as np
 
 EPS = 1e-6
+FEW = 4  # up to so many tokens at once some can be taken back: words that were only drafted
 
 # One value row of the memory (128 numbers) is shared by 4 threads: a SIMD group of 32 does 8 rows.
 MEMORY: Any = mx.fast.metal_kernel(
@@ -68,8 +69,9 @@ MEMORY: Any = mx.fast.metal_kernel(
             }
             const float out = total(part);
             if ((lane & 3) == 0) y[(t * HV + head) * DV + row] = T(out);
+            if (!EACH && t + 1 < uint(steps)) continue;
+            for (uint i = 0; i < 32; i++) now[(EACH ? t * HV * DV * 128 : 0) + at + i] = s[i];
         }
-        for (uint i = 0; i < 32; i++) now[at + i] = s[i];
     """,
 )
 
@@ -103,6 +105,29 @@ class State:
         # recurrent: tail of the convolution, memory; attention: see `recall`
         self.layers: dict[int, list[Any]] = {}
         self.words: mx.array | None = None  # tail of the n-gram layer's convolution
+        # of the last few tokens: they, the two before, and the tails and memories after each
+        self.steps: tuple[list[int], list[int], mx.array, dict[int, list[mx.array]]] | None = None
+
+    def undo(self, count: int) -> None:
+        """Takes back the last tokens of those read last, which were 2 to `FEW`; not all."""
+        if not count:
+            return
+        assert self.steps
+        tokens, last, words, layers = self.steps
+        kept = len(tokens) - count
+        self.n, self.at = self.n - count, self.at - count
+        self.last = [*last, *tokens[:kept]][-2:]
+        self.places = None if self.places is None else self.places[:, :-count]
+        self.words = words[:, kept : words.shape[1] - count]
+        for i, s in self.layers.items():
+            if i in layers:
+                tail, memory = layers[i]
+                s[:] = tail[:, kept : tail.shape[1] - count], memory[kept - 1 : kept]
+            else:  # keys and values: what is behind `n` is not looked at
+                keys, blocks, size = s[5]
+                s[4] = min(s[4], self.n // size)
+                s[2] = keys[:, (s[4] - blocks) * size :]
+        self.steps = None
 
     @contextmanager
     def lend(self) -> Iterator["State"]:
@@ -114,7 +139,7 @@ class State:
         lent = copy.copy(self)
         lent.layers = {i: [*s] for i, s in self.layers.items()}
         shared = [
-            (s, lent.layers[i], k) for i, s in self.layers.items() if len(s) == 5 for k in GROW
+            (s, lent.layers[i], k) for i, s in self.layers.items() if len(s) > 2 for k in GROW
         ]
         for mine, _, k in shared:
             mine[k] = None  # MLX writes in place only what has a single owner
@@ -313,7 +338,8 @@ class Qwen4:
         return self.add(h, x + shared, back)
 
     def choose(self, L: dict[str, Any], after: dict[str, Any], h: mx.array) -> list[mx.array]:
-        """Second half of a layer up to its experts, and a guess at the next layer's choice."""
+        """Second half of a layer up to its experts, and a guess at the next layer's choice (many
+        tokens do not use it, then it is never calculated)."""
         x, back = self.mix(L["mix2"], h)
         logits = x.astype(mx.float32) @ L["gate"].T
         ids = mx.argpartition(-logits, self.top - 1, axis=-1)[..., : self.top]
@@ -322,7 +348,7 @@ class Qwen4:
             times(x, L["shared"][0]), [self.hidden, 2 * self.hidden, 2 * self.hidden + 1], axis=-1
         )
         shared = mx.sigmoid(weigh) * times(nn.silu(gate) * up, L["shared"][1])
-        guess = self.mix(after["mix2"], h[:, -1:])[0].astype(mx.float32) @ after["gate"].T
+        guess = self.mix(after["mix2"], h)[0].astype(mx.float32) @ after["gate"].T
         return [ids, h, back, shared, x, share, guess]
 
     # ---- layers
@@ -339,6 +365,7 @@ class Qwen4:
         x, back = self.mix(L["mix"], h)
         w, conv, decay, bias, norm, out = L["back"]
         S, wide = x.shape[1], (2 * self.hk * 128) + self.hv * self.dv
+        each = 1 < S <= FEW  # then the tails and the memories after each token
         new, z, b, a = mx.split(
             times(x, w),
             [wide, wide + self.hv * self.dv, wide + self.hv * self.dv + self.hv],
@@ -352,15 +379,21 @@ class Qwen4:
         k = mx.fast.rms_norm(k.reshape(1, S, self.hk, 128), None, EPS / 128) * 128**-0.5
         y, memory = MEMORY(
             inputs=[q, k, v, mx.exp(-decay * nn.softplus(a + bias)), mx.sigmoid(b), memory, S],
-            template=[("T", x.dtype), ("HK", self.hk), ("HV", self.hv), ("DV", self.dv)],
+            template=[
+                ("T", x.dtype),
+                ("HK", self.hk),
+                ("HV", self.hv),
+                ("DV", self.dv),
+                ("EACH", each),
+            ],
             grid=(32, self.dv // 8, self.hv),
             threadgroup=(32, min(2, self.dv // 8), 1),
-            output_shapes=[(1, S, self.hv, self.dv), memory.shape],
+            output_shapes=[(1, S, self.hv, self.dv), (S if each else 1, *memory.shape[1:])],
             output_dtypes=[x.dtype, mx.float32],
         )
         y = mx.fast.rms_norm(y, norm, EPS) * mx.sigmoid(z.astype(mx.float32)).reshape(y.shape)
         h = self.add(h, times(y.astype(x.dtype).reshape(1, S, -1), out), back)
-        return [*self.choose(L, after, h), mx.contiguous(new[:, -3:]), memory]
+        return [*self.choose(L, after, h), new if each else mx.contiguous(new[:, -3:]), memory]
 
     def look(self, c: list[mx.array], L: dict[str, Any], at: mx.array) -> list[mx.array]:
         """An attention layer up to its questions and keys."""
@@ -416,10 +449,12 @@ class Qwen4:
         """Attention over what was read before. Beyond `budget` tokens each question reads only the
         512 blocks of 4 tokens whose keys fit it best, and its own block.
         s: keys, values, block-choosing keys of the tokens that are in no block yet, one key a
-        block, blocks."""
+        block, blocks; and to undo a token: those keys before the last blocks, blocks, tokens a
+        block."""
         S, r = q.shape[2], self.block
         s[0], s[1] = self.keep(s[0], n, k), self.keep(s[1], n, v)
         s[2] = grow(s[2], n - s[4] * r, ik)
+        s[5] = s[2], s[4], r
         n += S
         scale = self.hd**-0.5
         if n <= self.budget:
@@ -460,14 +495,19 @@ class Qwen4:
             read = (read[..., None] * r + mx.arange(r)).reshape(1, iq.shape[2], -1)
             return read, read <= at
 
-        if S == 1:
-            read, fits = choose(iq, n - 1)
-            rows = mx.minimum(read[0, 0], n - 1)
-            return mx.fast.scaled_dot_product_attention(
-                q, self.kept(s[0], rows), self.kept(s[1], rows), scale=scale, mask=fits[:, None]
-            )
-        k, v = self.kept(s[0], slice(n)), self.kept(s[1], slice(n))
         out: list[mx.array] = []
+        if S <= FEW:
+            for a in range(S):
+                read, fits = choose(iq[:, :, a : a + 1], n - S + a)
+                rows = mx.minimum(read[0, 0], n - 1)
+                k, v = self.kept(s[0], rows), self.kept(s[1], rows)
+                out.append(
+                    mx.fast.scaled_dot_product_attention(
+                        q[:, :, a : a + 1], k, v, scale=scale, mask=fits[:, None]
+                    )
+                )
+            return mx.concatenate(out, axis=2)
+        k, v = self.kept(s[0], slice(n)), self.kept(s[1], slice(n))
         # Not all questions at once: that takes 0.25 GB more after 56,000 tokens. The last piece
         # gets the rest: MLX rounds differently for less than 512.
         for a in range(0, max(S - self.CUT, 0) + 1, self.CUT):
@@ -513,11 +553,17 @@ class Qwen4:
         found = (mx.sigmoid(fit) * value[..., None, :]).reshape(h.shape)
         new = mx.concatenate([tail, self.norm(found, cn)], axis=1)
         out = found + nn.silu(mx.conv1d(new, conv, dilation=self.gap, groups=h.shape[-1]))
-        return [h + out, mx.contiguous(new[:, -3 * self.gap :])]
+        each = 1 < h.shape[1] <= FEW
+        return [h + out, new if each else mx.contiguous(new[:, -3 * self.gap :])]
 
     def say(self, end: list[Any], c: list[mx.array]) -> mx.array:
         """How likely each word is to come next (not normalized)."""
         return times(self.mix(end[0], self.finish(c)[:, -1:])[0], end[1])
+
+    def tell(self, end: list[Any], c: list[mx.array]) -> list[mx.array]:
+        """The same after each token, and what the drafts start from."""
+        h = self.finish(c)
+        return [times(self.mix(end[0], h)[0], end[1]), h]
 
 
 def multipliers(vocabulary: int, count: int, seed: int = 1234) -> np.ndarray:
