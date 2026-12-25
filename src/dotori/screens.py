@@ -85,15 +85,18 @@ class Burrow[Result](App[Result]):
     OptionList:focus > .option-list--option-highlighted {{
         background: {COLOURS["d"]}; color: {INK}; text-style: bold;
     }}
+    .-wide #list {{ width: 43; }}
     #side {{ width: 1fr; height: 1fr; padding: 0 2; border-left: solid {FREE}; }}
-    .-narrow #side {{ width: 100%; height: auto; max-height: 40%; border-left: none; }}
+    .-narrow #side {{ width: 100%; height: auto; max-height: 60%; border-left: none; }}
     #edit, #edit:focus {{
-        display: none; margin: 1 0 0 0; border: round {ACORN};
+        display: none; border: round {ACORN};
         background: {SOIL}; background-tint: {SOIL} 0%;
     }}
     #edit.open {{ display: block; }}
-    #note {{ color: {LIGHT}; margin: 1 0 0 0; height: auto; }}
+    #note {{ color: {LIGHT}; margin: 0 0 1 0; height: auto; }}
     #keys {{ padding: 1 2 0 2; height: 2; color: {SOFT}; }}
+    .-low #title {{ padding: 0 2; }}
+    .-low #keys {{ padding: 0 2; height: 1; }}
     """
 
     def __init__(self) -> None:
@@ -113,7 +116,10 @@ class Burrow[Result](App[Result]):
         self.theme = "soil"
 
     def tell(self, where: str, what: str | Text) -> None:
-        self.query_one(where, Static).update(what if isinstance(what, Text) else Text(what))
+        part = self.query_one(where, Static)
+        part.update(what if isinstance(what, Text) else Text(what))
+        if where == "#note":
+            part.display = bool(what)
 
     def copy_to_clipboard(self, text: str) -> None:
         """Also for terminals that do not let a program copy, such as Apple's."""
@@ -155,9 +161,9 @@ class Settings(Burrow[None]):
         with Container(id="body"):
             yield Rows(id="list")
             with VerticalScroll(id="side", can_focus=False):
-                yield Static(id="about")
                 yield Input(id="edit", select_on_focus=False)
                 yield Static(id="note")
+                yield Static(id="about")
         yield Static(id="keys")
 
     def on_mount(self) -> None:
@@ -355,6 +361,7 @@ class Setup(Burrow[str]):
     #list, #list:focus {{ height: auto; padding: 0 1; }}
     #edit, #edit:focus {{ margin: 0 2; }}
     #note {{ padding: 0 2; margin: 0; }}
+    .-wide #list {{ width: 100%; }}
     #store {{ height: 1fr; }}
     """
 

@@ -249,6 +249,22 @@ def test_the_row_that_is_chosen_can_be_seen(size: tuple[int, int]):
     on_screen(use, size)
 
 
+@pytest.mark.parametrize("size", [(60, 20), (80, 24)])
+def test_what_is_typed_can_be_seen_in_a_small_window(size: tuple[int, int]):
+    async def use(screen: Settings, press: Any) -> None:
+        def picture() -> str:
+            return screen.export_screenshot().replace("&#160;", " ")
+
+        assert "64,000 tokens" in picture()  # in one line
+        await go_to(screen, press, "context")
+        await press("enter", "ctrl+u", *"9999999")  # also with the warning about the memory
+        assert "9999999" in picture()
+        await press("enter")
+        assert "9999999" in picture() and "must be a whole number" in picture()
+
+    on_screen(use, size)
+
+
 def test_pictures_come_with_a_question(tmp_path: Path):
     args = arguments(["--picture", "a.jpg", "--picture", "b.jpg", "What", "is it?"])
     assert args.picture == ["a.jpg", "b.jpg"] and args.command == "chat"
