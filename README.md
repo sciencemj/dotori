@@ -96,9 +96,9 @@ for chunk in client.chat.completions.create(model="qwen4-35b-a3b", messages=ques
   Korean answers with such a word from 9 of 21 to 1 of 19, and with thinking from 6 of 8 to 1 of 10. When you write Chinese or Japanese yourself, it is off.
   Bits of English slip in as often as before: in about a third of the Korean answers.
 - **One answer at a time.** Up to 8 more requests wait. A program that closes its connection stops its answer.
-- **Long conversations stay quick.** What was read of the last ones is kept, so only what is new is read. A prompt may have
-  up to 56,000 tokens (`max_prompt`), which takes 8.8 GB of memory in all; an answer is cut at `max_tokens` of the
-  settings, even if a request asks for more.
+- **Long conversations stay quick.** What was read of the last ones is kept, so only what is new is read. A conversation may
+  have up to 56,000 tokens with the answer, which takes 8.8 GB of memory in all; [`context`](#settings) changes that. An
+  answer is also cut at `max_tokens` of the settings, even if a request asks for more.
 - **Only this Mac can reach it,** and web pages cannot. For other machines set `host` and an `api_key`; the connection is
   not encrypted.
 
@@ -107,6 +107,15 @@ for chunk in client.chat.completions.create(model="qwen4-35b-a3b", messages=ques
 `dotori settings` opens a screen where the arrow keys and Enter change the model folder, memory, thinking, sampling
 and the server. It remembers them in `~/.config/dotori/settings.json`, which only you can read. A flag such as
 `--think high` or `--port 9000` goes before the file, for one run; `dotori --help` lists them all.
+
+How long a conversation may get is up to you: set `context`, in tokens. The screen shows how much memory your settings
+will take, already while you type, and warns when that is too much for your Mac:
+
+| `context` | 8,000 | 16,000 | 32,000 | 56,000 (default) | 80,000 |
+|---|---|---|---|---|---|
+| most memory | 7.8 GB | 8.0 GB | 8.3 GB | 8.8 GB | 9.4 GB |
+
+With `draft` off it is 0.5 GB less, and `pool_gb` counts one to one.
 
 `serve` and `settings` are commands only as a single word: to ask the model about one, add a word or a question mark.
 
@@ -211,7 +220,7 @@ It also remembers a conversation in 8 bits instead of 16 (`kv_bits`), which save
 
 - Videos.
 - More than one answer at a time.
-- Prompts above 56,000 tokens were not tried with 8 bits. Memory grows with the length.
+- Conversations above 80,000 tokens were not tried. Memory grows with the length.
 
 ## Thanks
 

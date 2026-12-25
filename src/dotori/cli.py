@@ -112,10 +112,11 @@ class Chat:
         self.messages.append({"role": "user", "content": question})
         try:
             so_far, whole = self.tokens(ask=False), self.tokens(ask=True)
-            if len(whole) > (most := self.args.max_prompt):
+            if (room := self.args.context - len(whole)) <= 0:
                 raise ValueError(
-                    f"With this the conversation has {len(whole)} tokens; up to {most} are "
-                    "allowed (max_prompt in the settings). Ask something shorter, or start anew."
+                    f"With this the conversation has {len(whole)} tokens; with the answer there is "
+                    f"room for {self.args.context} (context in the settings). Ask something "
+                    "shorter, or start anew."
                 )
         except ValueError:
             self.messages.pop()
@@ -135,7 +136,8 @@ class Chat:
         try:
             with self.state.lend() as lent:
                 ids = whole[len(so_far) :]
-                for token in self.engine.stream(ids, lent, self.limit, self.pick, rules):
+                most = min(self.limit, room)
+                for token in self.engine.stream(ids, lent, most, self.pick, rules):
                     count += 1
                     if count == 1:
                         start = time.perf_counter()

@@ -184,8 +184,8 @@ def open_pictures(messages: list[dict[str, Any]], most: int) -> list[Any]:
 def too_long(size: str, most: int) -> Refusal:
     return Refusal(
         400,
-        f"The prompt has {size}; this server takes up to {most} tokens (max_prompt in its "
-        "settings).",
+        f"The prompt has {size}; with the answer there is room for {most} tokens (context in the "
+        "settings of this server).",
         "messages",
         "context_length_exceeded",
     )
@@ -385,7 +385,7 @@ class Brain:
         top_p = number(body, "top_p", top_p, 0, 1)
         get_pictures(messages, args.web_pictures == "on")
         with self.tokenizer_lock:  # one large picture after the other, too
-            shown = open_pictures(messages, args.max_prompt)
+            shown = open_pictures(messages, args.context)
         if shown:
             try:
                 self.get_sight()
@@ -402,7 +402,7 @@ class Brain:
             )
             text = text.encode("utf-8", "replace").decode()  # half a letter of UTF-16: "?"
             # No text has 32 letters a token: do not even count the tokens of a book.
-            short = len(text) <= 32 * args.max_prompt
+            short = len(text) <= 32 * args.context
             ids = tokenizer.encode(text, add_special_tokens=False) if short else []
             forced = tokenizer.encode(force, add_special_tokens=False) if force else []
         if shown and short:
@@ -410,12 +410,12 @@ class Brain:
                 ids = place(ids, shown, self.engine.picture_id)
             except ValueError as error:
                 raise Refusal(400, f"{error}.", "messages") from None
-        if not short or len(ids) > args.max_prompt:
+        if not short or len(ids) >= args.context:
             size = f"{len(ids)} tokens" if short else f"{len(text)} letters"
-            raise too_long(size, args.max_prompt)
+            raise too_long(size, args.context)
         return Job(
             ids,
-            min(args.max_tokens, *limits),
+            min(args.max_tokens, args.context - len(ids), *limits),
             make_sampler(temperature if top_p else 0, top_p, top_k=args.top_k),
             effort != "off",
             forced,
@@ -456,7 +456,7 @@ class Brain:
         """A state that has read the prompt but for its last token. It is kept for the next question
         of the same conversation: a state cannot go back, so the answer goes on from a lent one,
         and that question from a copy. All kept states together hold no more tokens than the
-        longest prompt."""
+        longest conversation."""
         ids = tuple(job.ids[:-1])
         known = max((k for k in self.kept if k == ids[: len(k)]), key=len, default=())
         state = self.kept.pop(known, None)
@@ -464,8 +464,7 @@ class Brain:
             self.kept[known] = state
         state = copy.deepcopy(state) or self.engine.state()
         while self.kept and (
-            len(self.kept) >= KEPT
-            or sum(len(k) for k in self.kept) + len(ids) > self.args.max_prompt
+            len(self.kept) >= KEPT or sum(len(k) for k in self.kept) + len(ids) > self.args.context
         ):
             del self.kept[next(iter(self.kept))]
         job.known = len(known)
