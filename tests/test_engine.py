@@ -398,3 +398,14 @@ def test_packing_keeps_every_byte_and_gives_the_space_back(tmp_path: Path):
     with pytest.raises(SystemExit):  # the original no longer has the bytes
         qwen4_pack.pack(tmp_path)
     assert (tmp_path / "experts.bin").read_bytes() == want
+
+
+def test_only_clear_guesses_are_read_ahead(engine: qwen4_engine.Engine):
+    """2 of 16 experts are chosen; what counts is how far ahead of the third they are."""
+    scores = np.zeros((1, 3, EXPERTS), np.float32)
+    scores[0, 0, [3, 5]] = 1, 2  # both clear
+    scores[0, 1, [7, 9, 11]] = 1, 0.95, 0.94  # the third is close: neither
+    scores[0, 2, [3, 13, 1]] = 2, 1, 0.95  # one clear, one close to the third
+    engine.expect(4, mx.array(scores))
+    engine.pool.wait_all()
+    assert {e for layer, e in engine.pool.where if layer == 4} == {3, 5}

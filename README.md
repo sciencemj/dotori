@@ -178,8 +178,9 @@ ago, so they are still in memory:
 The GPU has to stop at each of the 40 layers to say which experts it needs. These things keep that short:
 
 - **A pool of 4.5 GB** holds the 2,543 experts used last, out of 10,240. Most of what a token needs is there.
-- **Guessing one layer ahead.** While a layer runs, the choice of the next one is guessed and read. About half of the
-  missing experts are already on their way when they are asked for.
+- **Guessing one layer ahead.** While a layer runs, the choice of the next one is guessed, and what is clear of it is
+  read. Two in five of the missing experts are already on their way when they are asked for. For a word the SSD reads
+  54 experts, 46 without the guesses.
 - **Guessing the next words.** The model comes with one more layer, trained to guess the word after the next. Its
   guesses are right 7 to 9 times out of 10, and for two words the GPU needs only 1.35 times as long as for one. When the
   layer is sure, the model reads its guesses, up to three, together with the last word, and says itself what comes after
