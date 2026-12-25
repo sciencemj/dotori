@@ -27,6 +27,7 @@ from dotori import settings
 from dotori.acorn import ACORN, COLOURS, FREE, INK, NEXT, NOW, PIXELS, SOFT, SOIL
 
 LIGHT = COLOURS["h"]
+SMALL = "▀", f"{COLOURS['c']} on {COLOURS['n']}"  # an acorn of one letter; the emoji is a chestnut
 
 
 def acorn() -> Text:
@@ -156,7 +157,9 @@ class Settings(Burrow[None]):
 
     def compose(self) -> ComposeResult:
         home = str(settings.path()).replace(str(Path.home()), "~")
-        yield Static(Text.assemble(("🌰 dotori settings", f"bold {INK}"), f"   {home}"), id="title")
+        yield Static(
+            Text.assemble(SMALL, (" dotori settings", f"bold {INK}"), f"   {home}"), id="title"
+        )
         yield Static(id="store")
         with Container(id="body"):
             yield Rows(id="list")
@@ -421,7 +424,9 @@ class Setup(Burrow[str]):
 
     def ask(self) -> None:
         title, about = list(STEPS.items())[self.step]
-        done = Text("🌰" * (self.step + 1)).append(" ·" * (len(STEPS) - 1 - self.step), SOFT)
+        done = Text()
+        for n in range(len(STEPS)):
+            done.append(*(SMALL if n <= self.step else ("·", SOFT))).append(" ")
         self.tell("#title", done.append(f"\n\n{title}", f"bold {INK}"))
         if self.step == len(STEPS) - 1:
             names = ("model", "pool_gb", "context", "think")
@@ -759,7 +764,7 @@ class Talk(Burrow[None]):
             return
         c = self.chat
         think = c.effort if c else self.args.think
-        text = Text("🌰 ", no_wrap=True, overflow="ellipsis").append("dotori", f"bold {INK}")
+        text = Text.assemble(SMALL, (" dotori", f"bold {INK}"), no_wrap=True, overflow="ellipsis")
         text.append(f"   think {think} · {c.size if c else 0:,} / {self.args.context:,} tokens")
         self.tell("#title", text.append(f" · {memory_gb():.1f} GB"))
 
@@ -779,7 +784,7 @@ class Talk(Burrow[None]):
             elif not c:
                 what = "Opening the model"
             roll = self.ticks // 4 % 4
-            self.wait.update(Text(f"{what} {'· ' * roll}🌰{' ·' * (3 - roll)}"))
+            self.wait.update(Text.assemble(f"{what} {'· ' * roll}", SMALL, " ·" * (3 - roll)))
 
     def action_stop(self) -> None:
         if self.chat and self.busy:
