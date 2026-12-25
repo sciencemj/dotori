@@ -81,11 +81,19 @@ class Chat:
         return place(ids, shown, self.engine.picture_id) if shown else ids
 
     def ask(self, files: list[str], question: str) -> None:
-        """A question, about pictures if there are files. A ValueError or OSError says what is
-        wrong with them."""
+        """A question, about pictures if there are files or web addresses. A ValueError or OSError
+        says what is wrong with them."""
+        from dotori import web
         from dotori.pictures import Picture
 
-        shown = [Picture.open(Path(file).expanduser().read_bytes()) for file in files]
+        shown = [
+            Picture.open(
+                web.get(file)
+                if file.startswith(("http://", "https://"))
+                else Path(file).expanduser().read_bytes()
+            )
+            for file in files
+        ]
         if shown:
             get_sight(self.args, self.folder)
         parts = [{"type": "image", "picture": picture} for picture in shown]
@@ -164,7 +172,7 @@ def arguments(given: list[str] | None = None) -> Any:
         action="append",
         default=[],
         metavar="FILE",
-        help="a picture the question is about; can be given several times",
+        help="a picture the question is about, or its web address; can be given several times",
     )
     for title, group in settings.GROUPS.items():
         flags = parser.add_argument_group(title.lower())

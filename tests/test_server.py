@@ -19,7 +19,7 @@ pytest.importorskip("mlx.core")
 from mlx_lm.tool_parsers import qwen3_coder  # noqa: E402
 
 from dotori import server as module  # noqa: E402
-from dotori import settings  # noqa: E402
+from dotori import settings, web  # noqa: E402
 from dotori.server import Brain, Server  # noqa: E402
 
 SPECIAL = {256: "<think>", 257: "</think>", 258: "<tool_call>", 259: "</tool_call>"}
@@ -494,6 +494,29 @@ def test_pictures_are_read_and_not_mixed_up(client: Client):
     assert ask(one, two)[0] == words + 128
 
 
+@pytest.mark.parametrize("client", [{"web_pictures": "on"}], indirect=True)
+def test_pictures_from_the_web(client: Client, monkeypatch: pytest.MonkeyPatch):
+    file = base64.b64decode(picture()["image_url"]["url"].partition(",")[2])
+    asked: list[tuple[str, int]] = []
+
+    def get(url: str, most: int, end: float) -> bytes:
+        asked.append((url, most))
+        if "gone" in url:
+            raise ValueError("cannot get the picture from the web: 404")
+        return file
+
+    monkeypatch.setattr(web, "get", get)
+    a, b = ({"type": "image_url", "image_url": {"url": f"https://a.example/{n}"}} for n in "ab")
+    client.engine.says("</think>ok")
+    words = client.ask([a, b])["usage"]["prompt_tokens"]
+    client.engine.says("</think>ok")
+    assert client.ask([picture(), picture()])["usage"]["prompt_tokens"] == words > 128
+    most = web.LARGEST
+    assert asked == [("https://a.example/a", most), ("https://a.example/b", most - len(file))]
+    a["image_url"]["url"] += "/gone"
+    assert "404" in client.ask([a], status=400)["error"]["message"]
+
+
 @pytest.mark.parametrize("client", [{"max_prompt": 256}], indirect=True)
 def test_pictures_that_cannot_be_read_are_refused(client: Client):
     def refused(part: Any, role: str = "user") -> str:
@@ -505,8 +528,9 @@ def test_pictures_that_cannot_be_read_are_refused(client: Client):
     def link(url: Any) -> dict[str, Any]:
         return {"type": "image_url", "image_url": {"url": url}}
 
-    for url in ("https://example.com/a.png", "file:///etc/passwd", "data:text/html;base64,AA", 7):
-        assert "nothing from the web" in refused(link(url))
+    for url in ("file:///etc/passwd", "ftp://example.com/a.png", "data:text/html;base64,AA", 7):
+        assert "must be data:" in refused(link(url))
+    assert "web_pictures is on" in refused(link("https://example.com/a.png"))
     assert "base64" in refused(link("data:image/png;base64,A"))
     assert "can be read" in refused(link("data:image/png;base64,AAAA"))
     assert "of the user" in refused(picture(), "system")

@@ -21,6 +21,7 @@ from ipaddress import ip_address
 from typing import Any
 from urllib.parse import urlsplit
 
+from dotori import web
 from dotori.settings import THINK, sampling
 
 MODEL = "qwen4-35b-a3b"
@@ -126,21 +127,41 @@ def read_messages(given: Any) -> list[dict[str, Any]]:
     return messages
 
 
-def read_picture(part: dict[str, Any], at: str) -> bytes:
+def read_picture(part: dict[str, Any], at: str) -> bytes | str:
+    """The file, or the web address it is to be got from."""
     url = part["image_url"].get("url") if isinstance(part.get("image_url"), dict) else None
-    head, _, data = url.partition(",") if isinstance(url, str) else ("", "", "")
+    url = url if isinstance(url, str) else ""
+    if url.startswith(("http://", "https://")):
+        return url
+    head, _, data = url.partition(",")
     if not head.startswith("data:image/") or not head.endswith(";base64"):
-        # Fetching it would let any program that reaches this server use this Mac's network.
-        raise Refusal(
-            400,
-            "Send the picture itself, as image_url.url = data:image/jpeg;base64,... This server "
-            "gets nothing from the web.",
-            at,
-        )
+        raise Refusal(400, "image_url.url must be data:image/jpeg;base64,... or a web address.", at)
     try:
         return base64.b64decode(data)
     except ValueError:
         raise Refusal(400, "The picture is not base64.", at) from None
+
+
+def get_pictures(messages: list[dict[str, Any]], allowed: bool) -> None:
+    """Puts the file in the place of each web address. One limit of size and time is for all, so a
+    request cannot send this Mac to any number of addresses."""
+    left, end = web.LARGEST, time.monotonic() + web.SECONDS
+    for i, message in enumerate(messages):
+        for part in message["content"] if isinstance(message["content"], list) else []:
+            if isinstance(url := part.get("data"), str):
+                at = f"messages[{i}].content"
+                if not allowed:
+                    raise Refusal(
+                        400,
+                        "This server gets nothing from the web unless web_pictures is on in its "
+                        "settings. Send the picture itself: data:image/jpeg;base64,...",
+                        at,
+                    )
+                try:
+                    part["data"] = web.get(url, left, end)
+                except ValueError as error:
+                    raise Refusal(400, f"{error}.", at) from None
+                left -= len(part["data"])
 
 
 def open_pictures(messages: list[dict[str, Any]], most: int) -> list[Any]:
@@ -362,6 +383,7 @@ class Brain:
         temperature, top_p = sampling(args, thinking=effort != "off")
         temperature = number(body, "temperature", temperature, 0, 2)
         top_p = number(body, "top_p", top_p, 0, 1)
+        get_pictures(messages, args.web_pictures == "on")
         with self.tokenizer_lock:  # one large picture after the other, too
             shown = open_pictures(messages, args.max_prompt)
         if shown:

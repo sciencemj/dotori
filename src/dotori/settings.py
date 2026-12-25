@@ -66,6 +66,12 @@ GROUPS = {
         ),
         "port": Setting(8435, "port to listen on", low=1, high=65535),
         "api_key": Setting("", "clients must send this key; without one, every program here may"),
+        "web_pictures": Setting(
+            "off",
+            "get the pictures whose web address a request names. Then whoever may use the server "
+            "decides which public addresses this Mac visits",
+            ("off", "on"),
+        ),
         "max_prompt": Setting(
             16000,
             "longest prompt in tokens. 1,000 tokens take about 24 MB, twice while answering; "
