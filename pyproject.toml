@@ -8,7 +8,7 @@ license-files = ["LICENSE"]
 requires-python = ">=3.12"
 keywords = ["llm", "mlx", "mixture-of-experts", "apple-silicon", "qwen", "inference"]
 classifiers = ["Operating System :: MacOS :: MacOS X", "Environment :: GPU", "Topic :: Scientific/Engineering :: Artificial Intelligence"]
-dependencies = ["mlx>=0.32.5", "mlx-lm>=0.32.2", "numpy>=2", "huggingface-hub>=1"]
+dependencies = ["mlx>=0.32.5", "mlx-lm>=0.32.2", "numpy>=2", "huggingface-hub>=1", "textual>=8.2"]
 
 [project.optional-dependencies]
 pictures = ["pillow>=11"]

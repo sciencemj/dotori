@@ -1,16 +1,20 @@
 """The settings: their file, the flags, and the screen without a terminal."""
 
+import asyncio
 import builtins
 import json
 import sys
-from collections.abc import Iterator
+from collections.abc import Awaitable, Callable, Iterator
 from pathlib import Path
 from types import SimpleNamespace
+from typing import Any
 
 import pytest
+from textual.widgets import Static
 
 from dotori import cli, settings
 from dotori.cli import arguments, dropped, get_sight, model_folder
+from dotori.screens import LIGHT, Settings, store
 
 
 @pytest.fixture(autouse=True)
@@ -24,14 +28,43 @@ def write(file: Path, text: str) -> None:
     file.write_text(text)
 
 
-def press(screen: settings.Screen, *keys: str) -> None:
-    for key in keys:
-        assert screen.press(key)
+def on_screen(use: Callable[[Settings, Any], Awaitable[None]], size: tuple[int, int] = (90, 40)):
+    """Opens the settings, without a terminal, for `use(screen, press)`."""
+
+    async def run() -> None:
+        screen = Settings()
+        async with screen.run_test(size=size) as pilot:
+            await pilot.pause()
+
+            async def press(*keys: str) -> None:
+                await pilot.press(*keys)
+                await pilot.pause()
+
+            await use(screen, press)
+
+    asyncio.run(run())
 
 
-def go_to(screen: settings.Screen, name: str) -> None:
-    while screen.names[screen.at] != name:
-        press(screen, "down")
+async def go_to(screen: Settings, press: Any, name: str) -> None:
+    for _ in range(40):
+        if screen.here == name:
+            return
+        await press("enter" if screen.here in screen.folded else "down")
+    raise AssertionError(f"{name} is not there")
+
+
+def say(screen: Settings, *parts: str) -> str:
+    """What these parts of the screen say, in one line."""
+    return " ".join(" ".join(str(screen.query_one(p, Static).render()).split()) for p in parts)
+
+
+def changed(screen: Settings) -> list[str]:
+    """The settings that are marked as not having their default."""
+    return [name for name in settings.SETTINGS if screen.row(name).spans[0].style == LIGHT]
+
+
+def rows(screen: Settings) -> list[str]:
+    return [str(option.prompt) for option in screen.list.options]
 
 
 def test_only_changes_are_saved_and_only_the_user_can_read_them(file: Path):
@@ -87,8 +120,11 @@ def test_nothing_starts_with_a_broken_file_but_the_screen_opens(
         arguments(["serve"])
     assert str(file) in capsys.readouterr().err
     assert arguments(["settings"]).command == "settings"
-    screen = settings.Screen()
-    assert "The file" in screen.note and screen.values["port"] == 8435
+
+    async def use(screen: Settings, press: Any) -> None:
+        assert "The file" in say(screen, "#note") and screen.values["port"] == 8435
+
+    on_screen(use)
     assert file.read_text() == text
 
 
@@ -99,10 +135,13 @@ def test_the_longest_prompt_that_0_2_0_had_is_ignored_with_a_word(
     args = arguments(["serve"])
     assert (args.command, args.port, args.context) == ("serve", 9000, 64000)
     assert capsys.readouterr().err == f"{settings.OLD}\n"
-    screen = settings.Screen()
-    assert settings.OLD in screen.note
-    go_to(screen, "port")
-    assert screen.change("9001") and json.loads(file.read_text()) == {"port": 9001}
+
+    async def use(screen: Settings, press: Any) -> None:
+        assert settings.OLD in say(screen, "#note")
+        await go_to(screen, press, "port")
+        assert screen.change("9001") and json.loads(file.read_text()) == {"port": 9001}
+
+    on_screen(use)
     arguments(["serve"])
     assert capsys.readouterr().err == ""
 
@@ -129,45 +168,86 @@ def test_only_a_single_word_is_a_command():
 
 
 def test_the_screen_changes_checks_and_saves(file: Path):
-    screen = settings.Screen()
-    go_to(screen, "think")
-    press(screen, "right")
-    assert json.loads(file.read_text()) == {"think": "high"}
-    press(screen, "left", "left")
-    assert screen.values["think"] == "off"
-    press(screen, "d")
-    assert json.loads(file.read_text()) == {}
+    async def use(screen: Settings, press: Any) -> None:
+        def saved() -> object:
+            return json.loads(file.read_text())
 
-    go_to(screen, "port")
-    press(screen, "enter", "\x15", *"99999", "enter")
-    assert "from 1 to 65535" in screen.note and screen.typed == "99999"
-    press(screen, "back", "enter")
-    assert screen.values["port"] == 9999 and screen.typed is None
-    press(screen, "enter", "1", "esc")
-    assert screen.values["port"] == 9999
+        await go_to(screen, press, "think")
+        await press("right")
+        assert saved() == {"think": "high"} and "Saved" in say(screen, "#note")
+        assert "high" in str(rows(screen)) and changed(screen) == ["think"]
+        await press("left", "left")
+        assert screen.values["think"] == "off"
+        await press("d")
+        assert saved() == {} and changed(screen) == []
 
-    go_to(screen, "temperature")
-    press(screen, "enter", *"0.5", "enter")
-    assert screen.values["temperature"] == 0.5
-    press(screen, "enter", "\x15", "enter")
-    assert screen.values["temperature"] is None and "auto" in str(screen.lines(80, 40))
-    assert not screen.press("q")
+        await go_to(screen, press, "port")
+        await press("enter", "ctrl+u", *"99999", "enter")
+        assert "from 1 to 65535" in say(screen, "#note") and screen.edit.value == "99999"
+        await press("backspace", "enter")
+        assert screen.values["port"] == 9999 and not screen.edit.has_class("open")
+        await press("enter", "1", "escape")
+        assert screen.values["port"] == 9999 and screen.is_running
+
+        await go_to(screen, press, "temperature")
+        await press("enter", *"0.5", "enter")
+        assert saved() == {"port": 9999, "temperature": 0.5}
+        await press("enter", "ctrl+u", "enter")
+        assert screen.values["temperature"] is None and "auto" in str(rows(screen))
+        await press("q")
+        assert not screen.is_running
+
+    on_screen(use)
 
 
-def test_the_screen_shows_all_but_the_key():
-    screen = settings.Screen()
-    go_to(screen, "api_key")
-    press(screen, "enter", *"sk-quiet")
-    assert "sk-quiet" not in str(screen.lines(80, 40)) and "••••••••" in str(screen.lines(80, 40))
-    press(screen, "enter")
-    text = "\n".join(line for line, _ in screen.lines(80, 40))
-    assert screen.values["api_key"] == "sk-quiet"
-    assert "sk-quiet" not in text and "set (hidden)" in text
-    assert all(name in text for name in settings.SETTINGS)
-    for at in range(len(screen.names)):  # a low window still shows the line that is chosen
-        screen.at = at
-        lines = [line for line, _ in screen.lines(60, 14)]
-        assert len(lines) <= 14 and any(line[4:].startswith(screen.names[at]) for line in lines)
+def test_letters_that_are_keys_can_be_typed_too(tmp_path: Path):
+    folder = tmp_path / "d q"
+    folder.mkdir()
+    (folder / "experts.bin").touch()
+
+    async def use(screen: Settings, press: Any) -> None:
+        assert screen.here == "model"
+        await press("enter")
+        screen.edit.insert(f"{tmp_path}/", 0)
+        await press(*"d q", "enter")
+        assert screen.values["model"] == str(folder)
+        assert str(folder) in say(screen, "#about").replace("\n", "")
+        assert any("d q" in row for row in rows(screen))
+
+    on_screen(use, (200, 40))
+
+
+def test_the_screen_shows_all_but_the_key(file: Path):
+    async def use(screen: Settings, press: Any) -> None:
+        await go_to(screen, press, "api_key")
+        await press("enter", *"sk-quiet")
+        assert screen.edit.password and "sk-quiet" not in screen.export_screenshot()
+        await press("enter")
+        assert json.loads(file.read_text()) == {"api_key": "sk-quiet"}
+        assert "sk-quiet" not in screen.export_screenshot()
+        assert any("set (hidden)" in row for row in rows(screen))
+        await press("enter")
+        assert screen.edit.value == ""
+        await press("escape")
+
+        await go_to(screen, press, "kv_bits")
+        shown = {option.id for option in screen.list.options}
+        assert set(settings.SETTINGS) <= shown
+        for name in ("Server", "Advanced"):
+            assert any(name in row for row in rows(screen))
+
+    on_screen(use)
+
+
+@pytest.mark.parametrize("size", [(60, 20), (90, 24), (200, 60)])
+def test_the_row_that_is_chosen_can_be_seen(size: tuple[int, int]):
+    async def use(screen: Settings, press: Any) -> None:
+        for name in settings.SETTINGS:
+            await go_to(screen, press, name)
+            label = settings.SETTINGS[name].label.replace(" ", "&#160;")
+            assert label in screen.export_screenshot()
+
+    on_screen(use, size)
 
 
 def test_pictures_come_with_a_question(tmp_path: Path):
@@ -206,28 +286,39 @@ def test_only_what_is_used_is_downloaded(monkeypatch: pytest.MonkeyPatch):
 
 
 def test_the_screen_tells_the_memory_already_while_typing(monkeypatch: pytest.MonkeyPatch):
-    def sysconf(name: str) -> int:
-        return {"SC_PAGE_SIZE": 1 << 14, "SC_PHYS_PAGES": 1 << 20}[name]  # 16 GB
+    monkeypatch.setattr(settings, "ram_gb", lambda: 16.0)
 
-    monkeypatch.setattr(settings.os, "sysconf", sysconf)
-    screen = settings.Screen()
+    async def use(screen: Settings, press: Any) -> None:
+        def store() -> str:
+            return say(screen, "#store")
 
-    def text() -> str:
-        return " ".join(line.strip() for line, _ in screen.lines(80, 50))
+        assert store().startswith("■ " * 16 + "a square is 1 GB")
+        assert "about 7.2 GB for a short question" in store() and "of 16 GB" in store()
+        assert "up to 9.0 GB for 64,000 tokens" in store() and "very slow" not in store()
+        await go_to(screen, press, "context")
+        await press("enter", "ctrl+u", *"120000")
+        assert "up to 10.2 GB" in store() and "very slow" in store()
+        await press("ctrl+u", "9")  # not a value yet
+        assert "up to 9.0 GB" in store()
+        await press("ctrl+u", *"8000", "enter")
+        assert screen.values["context"] == 8000 and "up to 7.8 GB" in store()
+        for name, most in (("draft", "7.3"), ("kv_bits", "7.4")):
+            await go_to(screen, press, name)
+            await press("right")
+            assert f"up to {most} GB" in store()
 
-    assert "about 7.2 GB for a short question, up to 9.0 GB" in text()
-    assert "of 64,000 tokens. This Mac has 16 GB." in text() and "very slow" not in text()
-    go_to(screen, "context")
-    press(screen, "enter", "\x15", *"120000")
-    assert "up to 10.2 GB" in text() and "very slow" in text()
-    press(screen, "\x15", "9")  # not a value yet
-    assert "up to 9.0 GB" in text()
-    press(screen, "\x15", *"8000", "enter")
-    assert screen.values["context"] == 8000 and "up to 7.8 GB" in text()
-    for name, key, most in (("draft", "right", "7.3"), ("kv_bits", "right", "7.4")):
-        go_to(screen, name)
-        press(screen, key)
-        assert f"up to {most} GB" in text()
+    on_screen(use)
+
+
+@pytest.mark.parametrize(
+    ("ram", "squares", "each"), [(8, 8, 1), (24, 24, 1), (64, 32, 2), (512, 32, 16)]
+)
+def test_the_memory_of_any_mac_fits(
+    monkeypatch: pytest.MonkeyPatch, ram: int, squares: int, each: int
+):
+    monkeypatch.setattr(settings, "ram_gb", lambda: float(ram))
+    bar = store(settings.load()[0]).plain.splitlines()[0]
+    assert bar == "■ " * squares + f"  a square is {each} GB"
 
 
 def test_a_conversation_can_change_how_long_it_thinks(

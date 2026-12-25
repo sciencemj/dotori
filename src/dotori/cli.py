@@ -240,7 +240,10 @@ def main() -> None:
     if args.command == "settings":
         if not (sys.stdin.isatty() and sys.stdout.isatty()):
             sys.exit(f"The settings screen needs a terminal. The file is {settings.path()}")
-        return settings.show()
+        from dotori.screens import Settings
+
+        Settings().run()
+        return
     if (sys.platform, platform.machine()) != ("darwin", "arm64"):
         sys.exit("This needs a Mac with Apple Silicon.")
 
