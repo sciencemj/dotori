@@ -22,7 +22,8 @@ Apple Silicon Mac, 메모리 16GB, 빈 디스크 33GB, [uv](https://docs.astral.
 uvx dotori
 ```
 
-처음 한 번 모델을 받습니다(32GB, `~/.cache/huggingface`). 그다음부터는 몇 초 안에 켜집니다.
+처음 실행하면 몇 가지를 차례로 묻습니다. 모델을 받을지(32GB, `~/.cache/huggingface`) 이미 있는 폴더를 쓸지, 메모리를 얼마나
+쓸지, 대화를 얼마나 길게 할지, 얼마나 생각할지입니다. 그다음부터는 몇 초 안에 켜집니다.
 
 ```bash
 dotori "하늘은 왜 파래?"           # 질문 하나
@@ -30,7 +31,13 @@ dotori --think off                # 생각하지 않고 바로 답하기: off, l
 dotori --model ~/models/qwen4     # 직접 받은 모델 폴더
 dotori serve                      # OpenAI 방식 API 서버(아래 참고)
 dotori settings                   # 설정 화면
+dotori setup                      # 처음에 물은 것을 다시 차례로 정하기
 ```
+
+`dotori`만 실행하면 대화 화면이 열립니다. Enter로 보내고, Ctrl-J로 줄을 바꾸고, Esc로 답을 멈추고, ↑로 지난 질문을 불러오고,
+Ctrl-D로 끝냅니다. 끝내면 대화 내용이 터미널에 남습니다. 모델의 생각은 답을 시작하면 접힙니다. 맨 아래 줄은 엔진이 지금 하는
+일입니다. 40개 층마다 메모리에 있는 전문가가 많을수록 막대가 높고, 방금 SSD에서 꺼낸 층은 밝아집니다. 질문을 함께 적거나
+파이프로 쓰면 글자만 출력합니다.
 
 대화 중에 `/think high`라고 쓰면 다음 답부터 생각하는 정도가 바뀌고, `/think`만 쓰면 지금 값을 보여 줍니다. 바꾼 다음
 질문에서는 대화를 처음부터 다시 읽습니다.
@@ -89,7 +96,7 @@ for chunk in client.chat.completions.create(model="qwen4-35b-a3b", messages=ques
 
 ## 설정
 
-`dotori settings`를 실행하면 화살표 키와 Enter로 모델 폴더, 메모리, 생각 정도, 답 고르는 방식, 서버를 바꿀 수 있습니다.
+`dotori settings`를 실행하면 화살표 키와 Enter로 모델 폴더, 메모리, 생각 정도, 답 고르는 방식, 서버를 바꿀 수 있습니다. 항목마다 무엇에 쓰는지 옆에 나옵니다.
 설정은 나만 읽을 수 있는 `~/.config/dotori/settings.json`에 남습니다. `--think high`나 `--port 9000` 같은 옵션은
 그 실행에서만 파일보다 먼저 적용됩니다. 전체 목록은 `dotori --help`로 봅니다.
 
@@ -102,7 +109,7 @@ for chunk in client.chat.completions.create(model="qwen4-35b-a3b", messages=ques
 
 `draft`를 끄면 0.5GB 줄고, `pool_gb`는 바꾼 만큼 그대로 늘거나 줄어듭니다.
 
-`serve`와 `settings`는 한 단어만 썼을 때 명령입니다. 모델에게 그 단어를 물으려면 물음표나 다른 말을 붙이세요.
+`serve`, `settings`, `setup`은 한 단어만 썼을 때 명령입니다. 모델에게 그 단어를 물으려면 물음표나 다른 말을 붙이세요.
 
 ## 속도
 

@@ -5,7 +5,12 @@ import math
 import os
 import shutil
 import subprocess
+import time
+from collections import Counter
+from collections.abc import Callable, Iterable, Iterator
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from queue import SimpleQueue
 from typing import Any
 
 from rich.text import Text
@@ -13,12 +18,13 @@ from textual import events
 from textual.app import App, ComposeResult
 from textual.binding import Binding
 from textual.containers import Container, VerticalScroll
+from textual.message import Message
 from textual.theme import Theme
-from textual.widgets import Input, OptionList, Static
+from textual.widgets import Collapsible, Input, Markdown, OptionList, Static, TextArea
 from textual.widgets.option_list import Option
 
 from dotori import settings
-from dotori.acorn import ACORN, COLOURS, FREE, INK, NEXT, PIXELS, SOFT, SOIL
+from dotori.acorn import ACORN, COLOURS, FREE, INK, NEXT, NOW, PIXELS, SOFT, SOIL
 
 LIGHT = COLOURS["h"]
 
@@ -293,6 +299,7 @@ class Settings(Burrow[None]):
             self.close()
 
 
+LOOKS = 15  # a second, at what the model has done
 SPARING = 3.0  # GB for experts: 1.5 GB less in all, answers were 12 to 16% slower than with 4.5
 STEPS = {
     "The model": "The model takes 32 GB. Most of that are its 10,240 experts, the acorns: they "
@@ -474,3 +481,314 @@ class Setup(Burrow[str]):
             self.ask()
         else:
             self.exit()
+
+
+class Question(TextArea):
+    """Where the user writes. Enter sends it, and up in the first line brings earlier ones back."""
+
+    BINDINGS = [Binding("ctrl+j,shift+enter,alt+enter", "new_line")]
+
+    class Asked(Message):
+        pass
+
+    def __init__(self, **more: Any) -> None:
+        super().__init__(**more)
+        self.earlier: list[str] = []
+        self.at = 0  # in `earlier`; its length: the new one, which `kept` holds meanwhile
+        self.kept = ""
+
+    async def _on_key(self, event: events.Key) -> None:
+        if event.key == "enter":
+            event.stop()
+            event.prevent_default()
+            self.post_message(self.Asked())
+
+    def action_new_line(self) -> None:
+        self.insert("\n")
+
+    def sent(self) -> None:
+        self.earlier.append(self.text)
+        self.at, self.kept = len(self.earlier), ""
+        self.text = ""
+
+    def turn(self, step: int) -> None:
+        if not 0 <= self.at + step <= len(self.earlier):
+            return
+        if self.at == len(self.earlier):
+            self.kept = self.text
+        self.at += step
+        self.text = [*self.earlier, self.kept][self.at]
+        self.move_cursor(self.document.end)
+
+    def action_cursor_up(self, select: bool = False) -> None:
+        if not select and self.wrapped_document.location_to_offset(self.cursor_location).y == 0:
+            self.turn(-1)
+        else:
+            super().action_cursor_up(select)
+
+    def action_cursor_down(self, select: bool = False) -> None:
+        last = self.wrapped_document.location_to_offset(self.document.end).y
+        here = self.wrapped_document.location_to_offset(self.cursor_location).y
+        if not select and here == last:
+            self.turn(1)
+        else:
+            super().action_cursor_down(select)
+
+    def action_delete_right(self) -> None:
+        if self.text:
+            super().action_delete_right()
+        else:  # Ctrl-D, as in a shell
+            self.app.exit()
+
+    def action_cursor_page_up(self) -> None:
+        self.app.query_one("#log").scroll_page_up()
+
+    def action_cursor_page_down(self) -> None:
+        self.app.query_one("#log").scroll_page_down()
+
+
+def ground(held: list[tuple[int, int]], new: set[tuple[int, int]], layers: int = 40) -> Text:
+    """The store: a column for each layer of the model, as high as it has experts in memory, and
+    bright where one has just been dug up."""
+    count = Counter(layer for layer, _ in held)
+    bright = {layer for layer, _ in new}
+    top = max(count.values(), default=1)
+    text = Text(no_wrap=True, overflow="ellipsis")
+    for layer in range(layers):
+        height = "▁▂▃▄▅▆▇█"[math.ceil(7 * count[layer] / top)]
+        colour = NOW if layer in bright else ACORN if count[layer] else FREE
+        text.append(height, colour)
+    return text
+
+
+class Talk(Burrow[None]):
+    """A conversation. The model works in a thread of its own, which says in `news` what it has
+    done; the screen looks there a few times a second, so that it does not hold up the model."""
+
+    BINDINGS = [Binding("escape", "stop"), Binding("ctrl+q", "quit", priority=True)]
+    CSS = f"""{Burrow.CSS}
+    #title {{ padding: 0 2; height: 1; }}
+    #log {{ height: 1fr; padding: 0 2; scrollbar-size-vertical: 1; }}
+    #hello {{ layout: horizontal; height: 9; margin: 1 0; }}
+    #acorn {{ width: 19; }}
+    #words {{ width: 1fr; }}
+    .-low #hello {{ height: auto; }}
+    .-low #acorn {{ display: none; }}
+    .you {{ margin: 1 0 1 0; padding: 0 1; border-left: outer {ACORN}; height: auto; }}
+    .note {{ margin: 0 0 1 0; color: {LIGHT}; }}
+    .quiet {{ color: {SOFT}; margin: 0 0 1 0; }}
+    Collapsible, Collapsible:focus-within {{
+        background: {SOIL}; background-tint: {SOIL} 0%; border: none; padding: 0; margin: 0 0 1 0;
+    }}
+    CollapsibleTitle {{ color: {SOFT}; padding: 0; }}
+    CollapsibleTitle:hover, CollapsibleTitle:focus {{ background: {FREE}; color: {INK}; }}
+    Collapsible Contents {{ padding: 0 0 0 2; color: {SOFT}; }}
+    Markdown {{ background: {SOIL}; padding: 0; margin: 0; }}
+    Question, Question:focus {{
+        height: auto; max-height: 8; margin: 0 1; padding: 0 1;
+        border: round {ACORN}; background: {SOIL}; background-tint: {SOIL} 0%;
+    }}
+    #ground {{ height: 1; padding: 0 2; }}
+    #keys {{ height: 1; padding: 0 2; }}
+    """
+
+    def __init__(self, args: Any, make: Callable[[], Any]) -> None:
+        super().__init__()
+        self.args, self.make = args, make
+        self.chat: Any = None
+        self.thread = ThreadPoolExecutor(1)
+        self.news: SimpleQueue[tuple[str, str]] = SimpleQueue()
+        self.failed: BaseException | None = None
+        self.record: list[str] = []  # what stays in the terminal afterwards
+        self.busy = False  # with an answer
+        self.held: set[tuple[int, int]] = set()
+        self.ticks = 0
+        self.drawn = 0.0, 0.0  # when something new was drawn, and what this thread had worked
+
+    def compose(self) -> ComposeResult:
+        yield Static(id="title")
+        with VerticalScroll(id="log", can_focus=False):
+            with Container(id="hello"):
+                yield Static(acorn(), id="acorn")
+                yield Static(id="words")
+        yield Question(
+            placeholder="Ask something, or: /picture FILE question   "
+            f"/think {'|'.join(settings.THINK)}"
+        )
+        yield Static(id="ground")
+        yield Static("⏎ send   ^J new line   esc stop   ↑ last question   ^D quit", id="keys")
+
+    def on_mount(self) -> None:
+        self.log_, self.question = self.query_one("#log"), self.query_one(Question)
+        self.tell(
+            "#words",
+            Text.assemble(
+                ("dotori", f"bold {LIGHT}"),
+                "\n\nA squirrel buries its acorns and digs up those it needs. Here the acorns are "
+                "the 10,240 experts of Qwen4-35B-A3B, buried on the SSD.\n\n",
+                ("The line at the bottom is the store in memory: a column for each of the 40 "
+                 "layers, bright where an expert was just dug up.", SOFT),
+            ),
+        )  # fmt: skip
+        self.log_.anchor()
+        self.question.focus()
+        self.thread.submit(self.open)
+        self.look_at_all()
+        self.set_interval(1 / LOOKS, self.look)
+
+    # In the thread of the model:
+
+    def open(self) -> None:
+        try:
+            self.chat = self.make()
+        except BaseException as error:
+            self.failed = error
+            self.news.put(("failed", ""))
+
+    def work(self, do: Callable[[], Iterable[tuple[str, str]]]) -> None:
+        if not self.chat:
+            return
+        try:
+            for piece in do():
+                self.news.put(piece)
+        except (OSError, ValueError) as error:
+            self.news.put(("note", str(error)))
+        except BaseException as error:
+            self.failed = error
+            self.news.put(("failed", ""))
+        self.news.put(("end", ""))
+
+    def think(self, effort: str) -> Iterator[tuple[str, str]]:
+        if effort:
+            self.chat.think(effort)
+        yield "note", f"Thinking: {self.chat.effort} ({', '.join(settings.THINK)})"
+
+    # On the screen:
+
+    async def on_question_asked(self) -> None:
+        text = self.question.text.strip()
+        if not text or self.busy:  # what is written stays there
+            return
+        from dotori.cli import dropped, thinking
+
+        self.question.sent()
+        self.busy, self.said, self.thought, self.kind = True, "", "", ""
+        self.record.append(f"> {text}\n\n")
+        self.wait = Static(classes="quiet")
+        await self.log_.mount(Static(Text(text), classes="you"), self.wait)
+        self.log_.anchor()
+        if (effort := thinking(text)) is not None:
+            self.thread.submit(self.work, lambda: self.think(effort))
+        else:
+            self.thread.submit(self.work, lambda: self.chat.ask(*dropped(text)))
+
+    async def look(self) -> None:
+        self.ticks += 1
+        # The longer an answer, the longer it takes to draw: do it less often then, so that at most
+        # a fifth of the time goes there and not to the model.
+        since, spent = self.drawn
+        if time.monotonic() - since < 5 * (time.thread_time() - spent):
+            return
+        pieces: list[tuple[str, str]] = []
+        while not self.news.empty():
+            kind, text = self.news.get()
+            if pieces and pieces[-1][0] == kind:
+                text = pieces.pop()[1] + text
+            pieces.append((kind, text))
+        for kind, text in pieces:
+            if kind == "failed":
+                return self.exit()
+            if kind == "note":
+                self.record[-1] += f"{text}\n\n"
+                await self.log_.mount(Static(Text(text), classes="note"), before=self.wait)
+            elif kind == "end":
+                await self.end()
+            elif text:
+                await self.add(kind, text)
+        if pieces:
+            self.drawn = time.monotonic(), time.thread_time()
+        if pieces or self.ticks % 4 == 0:
+            self.look_at_all()
+
+    async def add(self, kind: str, text: str) -> None:
+        if kind == "thought":
+            if not self.kind:
+                self.thoughts = Static()
+                self.box = Collapsible(self.thoughts, title="Thinking", collapsed=False)
+                await self.log_.mount(self.box, before=self.wait)
+            self.thought += text
+            self.thoughts.update(Text(self.thought[-2000:].strip()))  # all of it once it is folded
+        else:
+            if self.kind != "said":
+                self.fold()
+                self.answer = Markdown()
+                await self.log_.mount(self.answer, before=self.wait)
+            self.said += text
+            self.record[-1] += text
+            await self.answer.append(text)
+        self.kind = kind
+
+    def fold(self) -> None:
+        if self.thought:
+            self.thoughts.update(Text(self.thought.strip()))
+            self.box.title = f"Thought for {self.chat.thoughts:,} tokens"
+            self.box.collapsed = True
+
+    async def end(self) -> None:
+        self.busy = False
+        if self.kind == "said":
+            self.record[-1] = self.record[-1].rstrip() + "\n\n"
+        if self.kind:
+            c = self.chat
+            self.wait.update(Text(f"{c.count:,} tokens, {c.speed:.1f} a second"))
+        else:
+            await self.wait.remove()
+
+    def look_at_all(self) -> None:
+        """The numbers around the conversation."""
+        from dotori.cli import memory_gb
+
+        if not self.query("#title"):  # it is being closed
+            return
+        c = self.chat
+        think = c.effort if c else self.args.think
+        text = Text("🌰 ", no_wrap=True, overflow="ellipsis").append("dotori", f"bold {INK}")
+        text.append(f"   think {think} · {c.size if c else 0:,} / {self.args.context:,} tokens")
+        self.tell("#title", text.append(f" · {memory_gb():.1f} GB"))
+
+        held = c.held() if c else []
+        new = set(held) - self.held if self.busy else set()
+        self.held = set(held)
+        text = ground(held, new)
+        text.append(f"  {len(held):,} acorns" if c else "  Opening the model", SOFT)
+        if c and c.count:
+            text.append(f" · {c.dug:.0f} dug up a word", SOFT)
+        self.tell("#ground", text)
+
+        if self.busy and not self.kind:
+            what = "Digging"
+            if c and c.unread:
+                what = f"Reading, {c.unread:,} tokens to go"
+            elif not c:
+                what = "Opening the model"
+            roll = self.ticks // 4 % 4
+            self.wait.update(Text(f"{what} {'· ' * roll}🌰{' ·' * (3 - roll)}"))
+
+    def action_stop(self) -> None:
+        if self.chat and self.busy:
+            self.chat.stop = True
+
+    def action_help_quit(self) -> None:
+        """Ctrl-C with nothing selected that it could copy."""
+        self.action_stop()
+
+    def talk(self) -> None:
+        """Runs it, and leaves the conversation in the terminal."""
+        self.run()
+        if self.chat:
+            self.chat.stop = True
+        self.thread.submit(lambda: self.chat and self.chat.engine.close())
+        self.thread.shutdown()
+        print("".join(self.record), end="", flush=True)
+        if self.failed:
+            raise self.failed

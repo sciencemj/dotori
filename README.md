@@ -22,7 +22,9 @@ You need a Mac with Apple Silicon, 16 GB of memory, 33 GB of free disk space and
 uvx dotori
 ```
 
-The first start downloads the model (32 GB, into `~/.cache/huggingface`). After that it is ready in a few seconds.
+The first start asks a few things step by step: whether to download the model (32 GB, into `~/.cache/huggingface`) or use a
+folder you have, how much memory it may take, how long a conversation may get, and how long it thinks. After that it is
+ready in a few seconds.
 
 ```bash
 dotori "Why is the sky blue?"     # one question
@@ -30,7 +32,14 @@ dotori --think off                # answer at once: off, low (default), high, xh
 dotori --model ~/models/qwen4     # a folder you downloaded yourself
 dotori serve                      # a server with an OpenAI-style API, see below
 dotori settings                   # a screen to change the settings for good
+dotori setup                      # the first questions again, step by step
 ```
+
+`dotori` alone opens a conversation on a screen of its own. Enter sends, Ctrl-J starts a new line, Esc stops an answer, ↑
+brings back the last question and Ctrl-D ends; the conversation then stays in the terminal. The thoughts of the model fold
+away once it answers. The line at the bottom is what the engine does right now: a column for each of the 40 layers, as high as
+it has experts in memory, and bright where one was just fetched from the SSD. Given a question, or in a pipe, dotori only
+prints text.
 
 In a conversation `/think high` changes how long it thinks from the next answer on, and `/think` shows it. After such a
 change the next question reads the whole conversation again.
@@ -108,7 +117,7 @@ for chunk in client.chat.completions.create(model="qwen4-35b-a3b", messages=ques
 ## Settings
 
 `dotori settings` opens a screen where the arrow keys and Enter change the model folder, memory, thinking, sampling
-and the server. It remembers them in `~/.config/dotori/settings.json`, which only you can read. A flag such as
+and the server; beside each stands what it is for. It remembers them in `~/.config/dotori/settings.json`, which only you can read. A flag such as
 `--think high` or `--port 9000` goes before the file, for one run; `dotori --help` lists them all.
 
 How long a conversation may get is up to you: set `context`, in tokens. The screen shows how much memory your settings
@@ -120,7 +129,7 @@ will take, already while you type, and warns when that is too much for your Mac:
 
 With `draft` off it is 0.5 GB less, and `pool_gb` counts one to one.
 
-`serve` and `settings` are commands only as a single word: to ask the model about one, add a word or a question mark.
+`serve`, `settings` and `setup` are commands only as a single word: to ask the model about one, add a word or a question mark.
 
 ## How fast
 
@@ -233,6 +242,7 @@ It also remembers a conversation in 8 bits instead of 16 (`kv_bits`), which save
 - [Qwen](https://huggingface.co/Qwen/Qwen4-35B-A3B) for the model, and
   [mlx-community](https://huggingface.co/mlx-community/Qwen4-35B-A3B-4bit-text) for its 4-bit conversion
 - Apple's [MLX](https://github.com/ml-explore/mlx) and [mlx-lm](https://github.com/ml-explore/mlx-lm)
+- [Textual](https://github.com/Textualize/textual), which draws the screens
 - [LocalMaxxer](https://github.com/LocalMaxxer/LocalMaxxer), which gave the idea to stream experts from the SSD
 
 The code is under the [MIT licence](https://github.com/sciencemj/dotori/blob/main/LICENSE); the model is under Apache 2.0. This is not an official Qwen project.

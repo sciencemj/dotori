@@ -4,8 +4,10 @@ import argparse
 import os
 import platform
 import re
+import signal
 import sys
 import time
+from collections.abc import Iterator
 from ctypes import CDLL, c_uint64
 from pathlib import Path
 from typing import Any
@@ -49,13 +51,15 @@ def memory_gb() -> float:
 
 
 class Chat:
-    def __init__(self, args: Any):
+    """A conversation. It must be used in the thread that made it: MLX wants that."""
+
+    def __init__(self, args: Any, folder: Path):
         from mlx_lm.utils import load_tokenizer
 
         from dotori.engine import Engine
         from dotori.lm import no_stray_chinese
 
-        self.args, self.folder = args, (folder := model_folder(args))
+        self.args, self.folder = args, folder
         self.engine = Engine(
             folder,
             args.pool_gb,
@@ -65,11 +69,16 @@ class Chat:
         )
         self.tokenizer = load_tokenizer(folder)
         self.rule = no_stray_chinese(self.tokenizer.get_vocab())
-        self.limit = args.max_tokens
         self.think(args.think)
         self.messages: list[dict[str, Any]] = []
         self.read: list[Any] = []  # what `state` has read: the talk up to the last question
         self.state = self.engine.state()
+        self.stop = False  # another thread may set it, to end an answer
+        # for whoever shows it: tokens of the conversation and those still to be read; of the last
+        # answer the tokens, those of its thoughts, how many a second, and how many experts each
+        # needed from the SSD
+        self.size = self.unread = self.count = self.thoughts = 0
+        self.speed = self.dug = 0.0
 
     def think(self, effort: str) -> None:
         """How long to think from the next answer on. The model is told so before all else, so it
@@ -93,12 +102,14 @@ class Chat:
         shown = [p["picture"] for p in parts if p["type"] == "image"]
         return place(ids, shown, self.engine.picture_id) if shown else ids
 
-    def ask(self, files: list[str], question: str) -> None:
-        """A question, about pictures if there are files or web addresses. A ValueError or OSError
-        says what is wrong with them."""
+    def ask(self, files: list[str], question: str) -> Iterator[tuple[str, str]]:
+        """The answer to a question, about pictures if there are files or web addresses: pieces of
+        text, each a "thought", "said" or a "note" to the user. A ValueError or OSError says what
+        is wrong with the question; it is then not part of the conversation."""
         from dotori import web
         from dotori.pictures import Picture
 
+        self.stop = False
         shown = [
             Picture.open(
                 web.get(file)
@@ -108,11 +119,13 @@ class Chat:
             for file in files
         ]
         if shown:
+            if not self.args.model and not (self.folder / SIGHT).is_file():
+                yield "note", "Getting the part of the model that sees (0.9 GB, once) ..."
             get_sight(self.args, self.folder)
         parts = [{"type": "image", "picture": picture} for picture in shown]
-        self.answer([*parts, {"type": "text", "text": question}] if parts else question)
+        yield from self.answer([*parts, {"type": "text", "text": question}] if parts else question)
 
-    def answer(self, question: str | list[dict[str, Any]]) -> None:
+    def answer(self, question: str | list[dict[str, Any]]) -> Iterator[tuple[str, str]]:
         from dotori.lm import asked_in_chinese
 
         self.messages.append({"role": "user", "content": question})
@@ -129,42 +142,91 @@ class Chat:
             raise
         if so_far[: len(self.read)] != self.read:
             self.read, self.state = [], self.engine.state()
-        self.engine.read_all(so_far[len(self.read) :], self.state)
-        self.read = so_far
+        self.count = self.thoughts = 0
+        self.speed = self.dug = 0.0
+        self.size = len(whole)
+
+        def stop() -> bool:
+            self.unread = len(so_far) - self.state.n
+            return self.stop
+
+        self.engine.read_all(so_far[len(self.read) :], self.state, stop)
+        self.read, self.unread = so_far[: self.state.n], 0
+        if self.stop:
+            self.messages.pop()
+            yield (
+                "note",
+                "Stopped before an answer. The conversation goes on without this question.",
+            )
+            return
 
         # A state cannot go back, and the thoughts of an answer are left out of the next prompt:
         # so the answer goes on from a lent one.
         text = self.tokenizer.detokenizer
         text.reset()
-        thinking, said, count, start = self.effort != "off", "", 0, time.perf_counter()
-        print(GREY if thinking else "", end="", flush=True)
+        thinking, said, start = self.effort != "off", "", 0.0
+        dug, before = self.engine.spent, 0
         rules = [] if asked_in_chinese(self.messages) else [self.rule]
         try:
             with self.state.lend() as lent:
                 ids = whole[len(so_far) :]
-                most = min(self.limit, room)
+                most = min(self.args.max_tokens, room)
                 for token in self.engine.stream(ids, lent, most, self.pick, rules):
-                    count += 1
-                    if count == 1:
-                        start = time.perf_counter()
+                    self.count, self.size = self.count + 1, self.size + 1
+                    self.thoughts += thinking
+                    if self.count == 1:
+                        start, before = time.perf_counter(), dug["missing"]
+                    else:
+                        self.speed = (self.count - 1) / (time.perf_counter() - start)
+                        self.dug = (dug["missing"] - before) / (self.count - 1)
                     text.add_token(token)
                     new = text.last_segment
                     if thinking and "</think>" in new:
-                        before, _, new = new.partition("</think>")
+                        thought, _, new = new.partition("</think>")
                         thinking = False
-                        print(f"{before}{PLAIN}\n", flush=True)
+                        yield "thought", thought
                     if not thinking:
+                        new = new if said else new.lstrip("\n")  # which follow the thoughts
                         said += new
-                    print(new, end="", flush=True)
-        except KeyboardInterrupt:
-            pass
-        text.finalize()
-        said += "" if thinking else text.last_segment
-        took = time.perf_counter() - start
-        speed = f"{(count - 1) / took:.1f} tokens/s" if count > 1 else ""
-        print(f"{text.last_segment}{PLAIN}\n{GREY}[{count} tokens, {speed}, ", end="")
+                    yield "thought" if thinking else "said", new
+                    if self.stop:
+                        break
+            text.finalize()
+            said += "" if thinking else text.last_segment
+            yield "thought" if thinking else "said", text.last_segment
+        finally:  # also when whoever reads this ends it
+            self.size -= self.thoughts  # they are not part of the next prompt
+            self.messages.append({"role": "assistant", "content": said.strip()})
+
+    def held(self) -> list[tuple[int, int]]:
+        """The experts in memory: layer and number. Another thread may ask."""
+        return list(self.engine.pool.where)
+
+
+def say(chat: Chat, files: list[str], question: str) -> None:
+    """Prints an answer while it comes. Ctrl-C ends it, and a second one ends the program."""
+
+    def stop(*_: Any) -> None:
+        if chat.stop:
+            raise KeyboardInterrupt
+        chat.stop = True
+
+    last, before = "", signal.signal(signal.SIGINT, stop)
+    try:
+        for kind, new in chat.ask(files, question):
+            if kind == "note":
+                print(f"{GREY}{new}{PLAIN}", file=sys.stderr)
+            elif new:
+                if kind != last:
+                    print(GREY if kind == "thought" else f"{PLAIN}\n\n" if last else "", end="")
+                last = kind
+                print(new, end="", flush=True)
+    finally:
+        signal.signal(signal.SIGINT, before)
+    if chat.count:
+        speed = f"{chat.speed:.1f} tokens/s" if chat.count > 1 else ""
+        print(f"{PLAIN}\n{GREY}[{chat.count} tokens, {speed}, ", end="")
         print(f"{memory_gb():.1f} GB of memory]{PLAIN}\n", flush=True)
-        self.messages.append({"role": "assistant", "content": said.strip()})
 
 
 def arguments(given: list[str] | None = None) -> Any:
@@ -224,6 +286,12 @@ def arguments(given: list[str] | None = None) -> Any:
     return args
 
 
+def thinking(line: str) -> str | None:
+    """What /think is to be set to, "" if it is only asked for; None: that is not the command."""
+    command, _, rest = line.partition(" ")
+    return rest.strip() if command == "/think" else None
+
+
 def dropped(line: str) -> tuple[list[str], str]:
     """The picture and the question of `/picture FILE question`; another line is just a question."""
     command, _, rest = line.partition(" ")
@@ -263,32 +331,30 @@ def main() -> None:
         from dotori.server import serve
 
         return serve(args)
-    chat = Chat(args)
+    folder = model_folder(args)
+    if on_screen and not args.question:
+        from dotori.screens import Talk
+
+        return Talk(args, lambda: Chat(args, folder)).talk()
+    chat = Chat(args, folder)
     if args.question:
         try:
-            return chat.ask(args.picture, " ".join(args.question))
+            return say(chat, args.picture, " ".join(args.question))
         except (OSError, ValueError) as error:
             sys.exit(str(error))
-    print(
-        f"{GREY}Ctrl-C stops an answer, Ctrl-D ends. "
-        f"/picture FILE question asks about a picture.\n"
-        f"/think {'|'.join(settings.THINK)} changes how long it thinks (now {chat.effort})."
-        f"{PLAIN}\n"
-    )
-    while True:
+    while True:  # a script: a question a line
         try:
             question = input("> ").strip()
         except (EOFError, KeyboardInterrupt):
             return print()
         if question:
             print()
-            command, _, rest = question.partition(" ")
             try:
-                if command != "/think":
-                    chat.ask(*dropped(question))
+                if (effort := thinking(question)) is None:
+                    say(chat, *dropped(question))
                     continue
-                if rest:
-                    chat.think(rest)
+                if effort:
+                    chat.think(effort)
                 print(f"{GREY}Thinking: {chat.effort} ({', '.join(settings.THINK)}){PLAIN}\n")
             except (OSError, ValueError) as error:
                 print(f"{error}\n")

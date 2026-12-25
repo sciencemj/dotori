@@ -1,18 +1,15 @@
 """The settings: their file, the flags, and the screen without a terminal."""
 
 import asyncio
-import builtins
 import json
-import sys
-from collections.abc import Awaitable, Callable, Iterator
+from collections.abc import Awaitable, Callable
 from pathlib import Path
-from types import SimpleNamespace
 from typing import Any
 
 import pytest
 from textual.widgets import Static
 
-from dotori import cli, settings
+from dotori import settings
 from dotori.cli import arguments, dropped, get_sight, model_folder
 from dotori.screens import LIGHT, Settings, store
 
@@ -321,40 +318,3 @@ def test_the_memory_of_any_mac_fits(
     monkeypatch.setattr(settings, "ram_gb", lambda: float(ram))
     bar = store(settings.load()[0]).plain.splitlines()[0]
     assert bar == "■ " * squares + f"  a square is {each} GB"
-
-
-def test_a_conversation_can_change_how_long_it_thinks(
-    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
-):
-    sampler = pytest.importorskip("mlx_lm.sample_utils")
-    monkeypatch.setattr(sampler, "make_sampler", lambda t, p, top_k: (t, p, top_k))
-    asked: list[tuple[str, object, str]] = []
-
-    class Chat(cli.Chat):
-        def __init__(self, args: SimpleNamespace):
-            self.args = args
-            self.think(args.think)
-
-        def ask(self, files: list[str], question: str) -> None:
-            asked.append((self.effort, self.pick, question))
-
-    lines: Iterator[str] = iter(
-        ["Hi", "/think off", "Why?", "/think", "/think hard", "/think  xhigh ", "/thinking?"]
-    )
-
-    def read(prompt: str) -> str:
-        for line in lines:
-            return line
-        raise EOFError
-
-    monkeypatch.setattr(cli, "Chat", Chat)
-    monkeypatch.setattr(builtins, "input", read)
-    monkeypatch.setattr(sys, "argv", ["dotori"])
-    monkeypatch.setattr(sys, "platform", "darwin")
-    monkeypatch.setattr(cli.platform, "machine", lambda: "arm64")
-    cli.main()
-    thinks, not_ = (1.0, 0.95, 20), (0.7, 0.8, 20)
-    assert asked == [("low", thinks, "Hi"), ("off", not_, "Why?"), ("xhigh", thinks, "/thinking?")]
-    out = capsys.readouterr().out
-    assert out.count("Thinking: off") == 2 and out.count("Thinking: xhigh") == 1
-    assert "must be one of: off, low, high, xhigh" in out

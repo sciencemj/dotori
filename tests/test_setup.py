@@ -5,6 +5,7 @@ import json
 import sys
 from collections.abc import Awaitable, Callable
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -190,14 +191,13 @@ def test_the_steps_come_before_the_first_download_only(
             settings.save(settings.load()[0] | {"think": "high"})
             return "start"
 
-    class Chat:
-        def __init__(self, args: Any):
-            did.append(args)
-            raise KeyboardInterrupt
+    def go_on(args: Any, *_: Any) -> None:
+        did.append(args)
+        raise KeyboardInterrupt
 
     monkeypatch.setattr(screens, "Setup", Steps)
-    monkeypatch.setattr(cli, "Chat", Chat)
-    monkeypatch.setitem(sys.modules, "dotori.server", type("Fake", (), {"serve": Chat}))
+    monkeypatch.setattr(cli, "model_folder", go_on)  # which would download
+    monkeypatch.setitem(sys.modules, "dotori.server", SimpleNamespace(serve=go_on))
     monkeypatch.setattr(
         sys, "argv", ["dotori", *(g.replace("MODEL", str(tmp_path)) for g in given)]
     )
@@ -216,7 +216,7 @@ def test_leaving_the_steps_downloads_nothing(
     file: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ):
     monkeypatch.setattr(screens, "Setup", lambda: type("Left", (), {"run": lambda self: None})())
-    monkeypatch.setattr(cli, "Chat", lambda args: pytest.fail("it went on"))
+    monkeypatch.setattr(cli, "model_folder", lambda args: pytest.fail("it went on"))
     monkeypatch.setattr(sys, "argv", ["dotori"])
     monkeypatch.setattr(sys, "platform", "darwin")
     monkeypatch.setattr(cli.platform, "machine", lambda: "arm64")
