@@ -205,6 +205,7 @@ def arguments(given: list[str] | None = None) -> Any:
                 metavar="|".join(setting.choices) or ("N" if setting.high else name.upper()),
                 help=setting.about,
             )
+    parser.add_argument("--max-prompt", help=argparse.SUPPRESS)  # see settings.OLD
     args: Any = parser.parse_args(given)
     word = args.question[0] if len(args.question) == 1 else ""
     args.command = word if word in ("serve", "settings") else "chat"
@@ -213,7 +214,11 @@ def arguments(given: list[str] | None = None) -> Any:
     if args.command == "settings":
         if any(getattr(args, name) != value for name, value in values.items()):
             parser.error("a flag counts for one run; change it on the settings screen instead")
-    elif wrong:  # never start without, say, the API key that the file was meant to ask for
+        return args
+    if args.max_prompt is not None or settings.OLD in wrong:
+        print(settings.OLD, file=sys.stderr)
+    # never start without, say, the API key that the file was meant to ask for
+    if wrong := [w for w in wrong if w != settings.OLD]:
         parser.error(f"{settings.path()}: {'; '.join(wrong)}. `dotori settings` mends it")
     return args
 

@@ -94,6 +94,8 @@ GROUPS = {
     },
 }
 SETTINGS = {name: s for group in GROUPS.values() for name, s in group.items()}
+# of 0.2.0; who still has it is told so, and all goes on
+OLD = "max_prompt is no longer a setting and is ignored; context is the longest conversation"
 
 
 def check(name: str, value: Any) -> Any:
@@ -166,7 +168,7 @@ def load() -> tuple[dict[str, Any], list[str]]:
                 raise ValueError("must be a number or a text")
             values[name] = check(name, value)
         except KeyError:
-            wrong.append(f"{name} is not a setting")
+            wrong.append(OLD if name == "max_prompt" else f"{name} is not a setting")
         except ValueError as error:
             wrong.append(f"{name} {error}")
     return values, wrong

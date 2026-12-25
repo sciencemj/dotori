@@ -92,6 +92,27 @@ def test_nothing_starts_with_a_broken_file_but_the_screen_opens(
     assert file.read_text() == text
 
 
+def test_the_longest_prompt_that_0_2_0_had_is_ignored_with_a_word(
+    file: Path, capsys: pytest.CaptureFixture[str]
+):
+    write(file, '{"max_prompt": 30000, "port": 9000}')
+    args = arguments(["serve"])
+    assert (args.command, args.port, args.context) == ("serve", 9000, 64000)
+    assert capsys.readouterr().err == f"{settings.OLD}\n"
+    screen = settings.Screen()
+    assert settings.OLD in screen.note
+    go_to(screen, "port")
+    assert screen.change("9001") and json.loads(file.read_text()) == {"port": 9001}
+    arguments(["serve"])
+    assert capsys.readouterr().err == ""
+
+    assert arguments(["serve", "--max-prompt", "30000"]).context == 64000
+    assert capsys.readouterr().err == f"{settings.OLD}\n"
+    write(file, '{"max_prompt": 30000, "port": 0}')  # what else is wrong still counts
+    with pytest.raises(SystemExit):
+        arguments(["serve"])
+
+
 def test_flags_go_before_the_file_and_the_file_before_the_defaults(file: Path):
     write(file, '{"think": "high", "port": 9000}')
     args = arguments(["--port", "9001", "serve"])
