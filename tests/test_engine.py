@@ -27,8 +27,8 @@ np: Any = pytest.importorskip("numpy")
 if not mx.metal.is_available():
     pytest.skip("needs a GPU that MLX can use", allow_module_level=True)
 
-from qwen4_on_ssd import engine as qwen4_engine  # noqa: E402
-from qwen4_on_ssd import pack as qwen4_pack  # noqa: E402
+from dotori import engine as qwen4_engine  # noqa: E402
+from dotori import pack as qwen4_pack  # noqa: E402
 
 D, HIDDEN, EXPERTS, LAYERS, STREAMS = 128, 64, 16, 8, 2
 WIDE = STREAMS * D

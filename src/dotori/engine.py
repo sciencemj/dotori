@@ -33,7 +33,7 @@ from typing import Any, cast
 import mlx.core as mx
 import numpy as np
 
-from qwen4_on_ssd.model import Qwen4, State, groups, multipliers
+from dotori.model import Qwen4, State, groups, multipliers
 
 THREADS = 8
 DESK = 128  # from this many tokens at once, a layer's experts are laid out in order (see Pool.desk)
@@ -118,9 +118,7 @@ class Pool:
         self.layers, self.experts, self.bytes = layers, experts, sum(sizes)
         self.slots = size // self.bytes
         if path.stat().st_size != layers * experts * self.bytes:
-            raise ValueError(
-                f"{path} does not hold the experts of this model: run qwen4_on_ssd.pack"
-            )
+            raise ValueError(f"{path} does not hold the experts of this model: run dotori.pack")
         if self.slots < 4 * experts:
             raise ValueError(f"the pool needs at least {4 * experts * self.bytes / 1e9:.1f} GB")
         raw = [mx.zeros((self.slots, s), mx.uint8) for s in sizes]

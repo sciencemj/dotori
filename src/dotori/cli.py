@@ -1,4 +1,4 @@
-"""Talk to Qwen4-35B-A3B in the terminal:   qwen4-on-ssd ["a question" | serve | settings]"""
+"""Talk to Qwen4-35B-A3B in the terminal:   dotori ["a question" | serve | settings]"""
 
 import argparse
 import copy
@@ -10,7 +10,7 @@ from ctypes import CDLL, c_uint64
 from pathlib import Path
 from typing import Any
 
-from qwen4_on_ssd import settings
+from dotori import settings
 
 REPO = "sciencemj/Qwen4-35B-A3B-4bit-on-ssd"
 GREY, PLAIN = ("\033[90m", "\033[0m") if sys.stdout.isatty() else ("", "")
@@ -37,7 +37,7 @@ class Chat:
         from mlx_lm.sample_utils import make_sampler
         from mlx_lm.utils import load_tokenizer
 
-        from qwen4_on_ssd.engine import Engine
+        from dotori.engine import Engine
 
         folder = model_folder(args)
         self.engine = Engine(folder, args.pool_gb, fast_gpu=args.fast_gpu == "on")
@@ -104,9 +104,9 @@ def arguments(given: list[str] | None = None) -> Any:
     """The settings, from the flags first and then from the file, and what to do with them."""
     values, wrong = settings.load()
     parser = argparse.ArgumentParser(
-        prog="qwen4-on-ssd",
+        prog="dotori",
         description="Qwen4-35B-A3B on a Mac in about 6.5 GB of memory.",
-        epilog="The flags count for one run; `qwen4-on-ssd settings` changes them for good.",
+        epilog="The flags count for one run; `dotori settings` changes them for good.",
     )
     parser.add_argument(
         "question",
@@ -138,7 +138,7 @@ def arguments(given: list[str] | None = None) -> Any:
         if any(getattr(args, name) != value for name, value in values.items()):
             parser.error("a flag counts for one run; change it on the settings screen instead")
     elif wrong:  # never start without, say, the API key that the file was meant to ask for
-        parser.error(f"{settings.path()}: {'; '.join(wrong)}. `qwen4-on-ssd settings` mends it")
+        parser.error(f"{settings.path()}: {'; '.join(wrong)}. `dotori settings` mends it")
     return args
 
 
@@ -152,7 +152,7 @@ def main() -> None:
         sys.exit("This needs a Mac with Apple Silicon.")
 
     if args.command == "serve":
-        from qwen4_on_ssd.server import serve
+        from dotori.server import serve
 
         return serve(args)
     chat = Chat(args)

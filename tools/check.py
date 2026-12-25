@@ -14,7 +14,7 @@ import mlx.core as mx
 import numpy as np
 from mlx_lm.utils import load_tokenizer
 
-from qwen4_on_ssd.engine import Engine
+from dotori.engine import Engine
 from bench import MODEL, PROMPTS
 
 TOP, STEPS = 32, 12

@@ -10,7 +10,7 @@ from pathlib import Path
 import mlx.core as mx
 from mlx_lm.utils import load_tokenizer
 
-from qwen4_on_ssd.engine import Engine
+from dotori.engine import Engine
 
 MODEL = Path(os.environ["QWEN4_MODEL"])  # the folder pack.py was run on
 

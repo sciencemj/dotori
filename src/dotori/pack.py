@@ -6,7 +6,7 @@ directly. This changes the checkpoint in place, because the disk may not hold tw
 written, read back and compared, and only then given up in the original (its bytes become a hole
 there; the rest of the file stays as it was). Safe to stop and start again.
 
-    uv run python -m qwen4_on_ssd.pack <folder of the checkpoint>"""
+    uv run python -m dotori.pack <folder of the checkpoint>"""
 
 # On Linux, where CI checks the types, numpy is not installed.
 # pyright: reportMissingImports=false, reportUnknownMemberType=false

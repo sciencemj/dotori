@@ -1,4 +1,7 @@
-# qwen4-on-ssd
+# dotori
+
+다람쥐는 도토리를 묻어 두고 필요한 것만 꺼내 먹습니다. 이 엔진은 큰 모델의 전문가를 SSD에 묻어 두고 필요한 것만 꺼내 씁니다.
+**D**isk-**O**ffloaded **T**ransformer, **O**n-demand **R**outed **I**nference.
 
 **Qwen4-35B-A3B**를 Apple Silicon Mac에서 **메모리 약 6.5GB**로 돌립니다. 속도는 초당 20~25토큰입니다.
 
@@ -12,24 +15,24 @@
 Apple Silicon Mac, 메모리 16GB, 빈 디스크 32GB, [uv](https://docs.astral.sh/uv/)가 필요합니다.
 
 ```bash
-uvx --from git+https://github.com/sciencemj/qwen4-on-ssd qwen4-on-ssd
+uvx --from git+https://github.com/sciencemj/dotori dotori
 ```
 
 처음 한 번 모델을 받습니다(31GB, `~/.cache/huggingface`). 그다음부터는 몇 초 안에 켜집니다.
 
 ```bash
-qwen4-on-ssd "하늘은 왜 파래?"           # 질문 하나
-qwen4-on-ssd --think off                # 생각하지 않고 바로 답하기: off, low(기본), high, xhigh
-qwen4-on-ssd --model ~/models/qwen4     # 직접 받은 모델 폴더
-qwen4-on-ssd serve                      # OpenAI 방식 API 서버(아래 참고)
-qwen4-on-ssd settings                   # 설정 화면
+dotori "하늘은 왜 파래?"           # 질문 하나
+dotori --think off                # 생각하지 않고 바로 답하기: off, low(기본), high, xhigh
+dotori --model ~/models/qwen4     # 직접 받은 모델 폴더
+dotori serve                      # OpenAI 방식 API 서버(아래 참고)
+dotori settings                   # 설정 화면
 ```
 
 파이썬에서 쓰는 방법은 [영어 문서](README.md#try-it)에 있습니다.
 
 ## 다른 프로그램에서 쓰기
 
-`qwen4-on-ssd serve`를 켜 두면 `http://127.0.0.1:8435/v1`에서 OpenAI 채팅 API처럼 답합니다. OpenAI를 쓰는 프로그램은 대부분
+`dotori serve`를 켜 두면 `http://127.0.0.1:8435/v1`에서 OpenAI 채팅 API처럼 답합니다. OpenAI를 쓰는 프로그램은 대부분
 주소(base URL)만 바꾸면 됩니다. 모델 이름과 API 키는 아무 값이나 됩니다.
 
 ```bash
@@ -58,9 +61,9 @@ for chunk in client.chat.completions.create(model="qwen4-35b-a3b", messages=ques
 
 ## 설정
 
-`qwen4-on-ssd settings`를 실행하면 화살표 키와 Enter로 모델 폴더, 메모리, 생각 정도, 답 고르는 방식, 서버를 바꿀 수 있습니다.
-설정은 나만 읽을 수 있는 `~/.config/qwen4-on-ssd/settings.json`에 남습니다. `--think high`나 `--port 9000` 같은 옵션은
-그 실행에서만 파일보다 먼저 적용됩니다. 전체 목록은 `qwen4-on-ssd --help`로 봅니다.
+`dotori settings`를 실행하면 화살표 키와 Enter로 모델 폴더, 메모리, 생각 정도, 답 고르는 방식, 서버를 바꿀 수 있습니다.
+설정은 나만 읽을 수 있는 `~/.config/dotori/settings.json`에 남습니다. `--think high`나 `--port 9000` 같은 옵션은
+그 실행에서만 파일보다 먼저 적용됩니다. 전체 목록은 `dotori --help`로 봅니다.
 
 `serve`와 `settings`는 한 단어만 썼을 때 명령입니다. 모델에게 그 단어를 물으려면 물음표나 다른 말을 붙이세요.
 

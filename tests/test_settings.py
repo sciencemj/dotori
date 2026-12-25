@@ -5,8 +5,8 @@ from pathlib import Path
 
 import pytest
 
-from qwen4_on_ssd import settings
-from qwen4_on_ssd.cli import arguments
+from dotori import settings
+from dotori.cli import arguments
 
 
 @pytest.fixture(autouse=True)

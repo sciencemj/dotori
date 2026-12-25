@@ -1,15 +1,21 @@
 [project]
-name = "qwen4-on-ssd"
-version = "0.1.0"
-description = "Run Qwen4-35B-A3B on an Apple Silicon Mac in about 6.5 GB of memory, with its experts on the SSD"
+name = "dotori"
+version = "0.2.0"
+description = "Disk-Offloaded Transformer, On-demand Routed Inference: Qwen4-35B-A3B on an Apple Silicon Mac in about 6.5 GB of memory, with its experts on the SSD"
 readme = "README.md"
 license = "MIT"
 license-files = ["LICENSE"]
 requires-python = ">=3.12"
+keywords = ["llm", "mlx", "mixture-of-experts", "apple-silicon", "qwen", "inference"]
+classifiers = ["Operating System :: MacOS :: MacOS X", "Environment :: GPU", "Topic :: Scientific/Engineering :: Artificial Intelligence"]
 dependencies = ["mlx>=0.32.5", "mlx-lm>=0.32.2", "numpy>=2", "huggingface-hub>=1"]
 
+[project.urls]
+Repository = "https://github.com/sciencemj/dotori"
+Model = "https://huggingface.co/sciencemj/Qwen4-35B-A3B-4bit-on-ssd"
+
 [project.scripts]
-qwen4-on-ssd = "qwen4_on_ssd.cli:main"
+dotori = "dotori.cli:main"
 
 [dependency-groups]
 dev = ["pytest>=9", "ruff>=0.14"]

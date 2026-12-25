@@ -1,4 +1,7 @@
-# qwen4-on-ssd
+# dotori
+
+*Dotori* (도토리) is Korean for acorn. A squirrel buries its acorns and digs up only the ones it needs; this engine does
+that with the experts of a large model. **D**isk-**O**ffloaded **T**ransformer, **O**n-demand **R**outed **I**nference.
 
 Run **Qwen4-35B-A3B** on an Apple Silicon Mac in **about 6.5 GB of memory**, at 20 to 25 tokens a second.
 
@@ -12,24 +15,24 @@ experts in every layer. This engine leaves the experts on the SSD and keeps only
 You need a Mac with Apple Silicon, 16 GB of memory, 32 GB of free disk space and [uv](https://docs.astral.sh/uv/).
 
 ```bash
-uvx --from git+https://github.com/sciencemj/qwen4-on-ssd qwen4-on-ssd
+uvx --from git+https://github.com/sciencemj/dotori dotori
 ```
 
 The first start downloads the model (31 GB, into `~/.cache/huggingface`). After that it is ready in a few seconds.
 
 ```bash
-qwen4-on-ssd "Why is the sky blue?"     # one question
-qwen4-on-ssd --think off                # answer at once: off, low (default), high, xhigh
-qwen4-on-ssd --model ~/models/qwen4     # a folder you downloaded yourself
-qwen4-on-ssd serve                      # a server with an OpenAI-style API, see below
-qwen4-on-ssd settings                   # a screen to change the settings for good
+dotori "Why is the sky blue?"     # one question
+dotori --think off                # answer at once: off, low (default), high, xhigh
+dotori --model ~/models/qwen4     # a folder you downloaded yourself
+dotori serve                      # a server with an OpenAI-style API, see below
+dotori settings                   # a screen to change the settings for good
 ```
 
-From Python (`uv add git+https://github.com/sciencemj/qwen4-on-ssd`):
+From Python (`uv add git+https://github.com/sciencemj/dotori`):
 
 ```python
 from mlx_lm.utils import load_tokenizer
-from qwen4_on_ssd import Engine
+from dotori import Engine
 
 folder = "..."  # the downloaded model
 engine, tokenizer = Engine(folder), load_tokenizer(folder)
@@ -42,7 +45,7 @@ engine.close()
 
 ## A server for your programs
 
-`qwen4-on-ssd serve` answers at `http://127.0.0.1:8435/v1` like OpenAI's chat API, so most programs that use OpenAI only
+`dotori serve` answers at `http://127.0.0.1:8435/v1` like OpenAI's chat API, so most programs that use OpenAI only
 need this base URL. Any model name and any API key will do.
 
 ```bash
@@ -71,9 +74,9 @@ for chunk in client.chat.completions.create(model="qwen4-35b-a3b", messages=ques
 
 ## Settings
 
-`qwen4-on-ssd settings` opens a screen where the arrow keys and Enter change the model folder, memory, thinking, sampling
-and the server. It remembers them in `~/.config/qwen4-on-ssd/settings.json`, which only you can read. A flag such as
-`--think high` or `--port 9000` goes before the file, for one run; `qwen4-on-ssd --help` lists them all.
+`dotori settings` opens a screen where the arrow keys and Enter change the model folder, memory, thinking, sampling
+and the server. It remembers them in `~/.config/dotori/settings.json`, which only you can read. A flag such as
+`--think high` or `--port 9000` goes before the file, for one run; `dotori --help` lists them all.
 
 `serve` and `settings` are commands only as a single word: to ask the model about one, add a word or a question mark.
 

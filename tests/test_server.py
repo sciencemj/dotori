@@ -16,9 +16,9 @@ pytest.importorskip("mlx.core")
 
 from mlx_lm.tool_parsers import qwen3_coder  # noqa: E402
 
-from qwen4_on_ssd import server as module  # noqa: E402
-from qwen4_on_ssd import settings  # noqa: E402
-from qwen4_on_ssd.server import Brain, Server  # noqa: E402
+from dotori import server as module  # noqa: E402
+from dotori import settings  # noqa: E402
+from dotori.server import Brain, Server  # noqa: E402
 
 SPECIAL = {256: "<think>", 257: "</think>", 258: "<tool_call>", 259: "</tool_call>"}
 REST = "<parameter=city>\nSeoul\n</parameter>\n</function>\n</tool_call>"
@@ -473,7 +473,7 @@ def test_all_that_is_kept_is_no_longer_than_the_longest_prompt(client: Client):
 def test_the_real_engine_goes_on_from_a_copy(tmp_path: Path):
     from test_engine import tiny
 
-    from qwen4_on_ssd.engine import Engine
+    from dotori.engine import Engine
 
     tiny(tmp_path)
 

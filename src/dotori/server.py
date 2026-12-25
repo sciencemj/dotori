@@ -1,4 +1,4 @@
-"""The chat part of OpenAI's API over HTTP, for programs on this Mac:   qwen4-on-ssd serve"""
+"""The chat part of OpenAI's API over HTTP, for programs on this Mac:   dotori serve"""
 
 import copy
 import hmac
@@ -20,7 +20,7 @@ from ipaddress import ip_address
 from typing import Any
 from urllib.parse import urlsplit
 
-from qwen4_on_ssd.settings import THINK
+from dotori.settings import THINK
 
 MODEL = "qwen4-35b-a3b"
 LARGEST = 16 << 20  # bytes of a request
@@ -494,7 +494,7 @@ class Handler(BaseHTTPRequestHandler):
             "id": MODEL,
             "object": "model",
             "created": self.server.created,
-            "owned_by": "qwen4-on-ssd",
+            "owned_by": "dotori",
         }
         self.reply({"object": "list", "data": [model]})
 
@@ -636,8 +636,8 @@ def serve(args: Any) -> None:
     """Runs until Ctrl-C."""
     from mlx_lm.utils import load_tokenizer
 
-    from qwen4_on_ssd.cli import model_folder
-    from qwen4_on_ssd.engine import Engine
+    from dotori.cli import model_folder
+    from dotori.engine import Engine
 
     if not ip_address(args.host).is_loopback and not args.api_key:
         sys.exit("Other machines could use this server: set an api_key first, or host 127.0.0.1.")

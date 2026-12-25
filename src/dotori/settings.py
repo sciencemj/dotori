@@ -101,7 +101,7 @@ def check(name: str, value: Any) -> Any:
 
 def path() -> Path:
     home = os.environ.get("XDG_CONFIG_HOME") or "~/.config"
-    return Path(home).expanduser() / "qwen4-on-ssd" / "settings.json"
+    return Path(home).expanduser() / "dotori" / "settings.json"
 
 
 def load() -> tuple[dict[str, Any], list[str]]:
@@ -236,7 +236,7 @@ class Screen:
         room = max(1, height - 1 - len(end))  # a low window shows the part around the cursor
         first = max(0, min(row - room // 2, len(rows) - room))
         end = [(f"  {text}", look) for text, look in end]
-        return [(f"  qwen4-on-ssd settings   {home}", 0), *rows[first : first + room], *end]
+        return [(f"  dotori settings   {home}", 0), *rows[first : first + room], *end]
 
 
 KEYS: dict[int | str, str] = {
