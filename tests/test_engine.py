@@ -226,6 +226,33 @@ def test_after_an_answer_a_text_goes_on_as_if_there_had_been_none(
     assert (a == b).all()
 
 
+def test_a_long_text_is_read_ahead_and_says_the_same(engine: qwen4_engine.Engine):
+    text = np.random.default_rng(6).integers(1, 256, 500).tolist()
+    started: list[int] = []
+    start = engine.words.start
+
+    def count(rows: Any) -> Any:
+        started.append(len(rows))
+        return start(rows)
+
+    engine.words.start = count  # type: ignore[method-assign]
+    engine.read_all(text[:-1], ahead := engine.state())
+    assert started == [150, 150, 150, 49]  # each once
+    alone = engine.state()
+    for i in range(0, 499, 150):
+        engine.read(text[i : min(i + 150, 499)], alone, answer=False)
+    # another text than the one that was announced
+    engine.read(text[:150], other := engine.state(), answer=False, coming=text[150:300])
+    engine.read(text[200:350], other, answer=False)
+    engine.read(text[:150], plain := engine.state(), answer=False)
+    engine.read(text[200:350], plain, answer=False)
+    for a, b in ((ahead, alone), (other, plain)):
+        one, two = (np.array(engine.read(text[-1:], s).astype(mx.float32)) for s in (a, b))
+        assert (one == two).all()
+    engine.read_all(text, stopped := engine.state(), lambda: stopped.n >= 300)
+    assert stopped.n == 300
+
+
 def remembered(state: Any) -> int:
     """Bytes of the keys and values."""
     return sum(a.nbytes for s in state.layers.values() if len(s) == 5 for x in s[:2] for a in x)

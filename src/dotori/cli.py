@@ -116,9 +116,7 @@ class Chat:
             raise
         if so_far[: len(self.read)] != self.read:
             self.read, self.state = [], self.engine.state()
-        for i in range(len(self.read), len(so_far), self.engine.step):
-            piece = so_far[i : min(i + self.engine.step, len(so_far))]
-            self.engine.read(piece, self.state, answer=False)
+        self.engine.read_all(so_far[len(self.read) :], self.state)
         self.read = so_far
 
         # A state cannot go back, and the thoughts of an answer are left out of the next prompt:

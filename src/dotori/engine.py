@@ -26,6 +26,7 @@ from collections import Counter, OrderedDict
 from collections.abc import Callable, Iterator, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import nullcontext
+from itertools import zip_longest
 from pathlib import Path
 from time import perf_counter_ns as now
 from typing import Any, cast
@@ -400,6 +401,8 @@ class Engine:
         # as long.
         self.step, self.keeper = step, Keeper() if fast_gpu else None
         self.guess = True
+        # rows of the word groups of the next piece of a long text, and what brings them
+        self.early: tuple[np.ndarray, Callable[[], mx.array]] | None = None
         self.fast = {
             k: mx.compile(getattr(m, k)) for k in ("recurrent", "look", "attend", "words", "say")
         }
@@ -434,8 +437,7 @@ class Engine:
         that, given the tokens from `ids` on, such as mlx_lm's make_logits_processors."""
         state = state or self.state()
         with self.keeper or nullcontext():
-            for i in range(0, len(ids) - 1, self.step):
-                self.read(ids[i : min(i + self.step, len(ids) - 1)], state, answer=False)
+            self.read_all(ids[:-1], state)
             token, seen = ids[-1], self.numbers(ids)
             for _ in range(count):
                 out = self.read([token], state)
@@ -473,15 +475,39 @@ class Engine:
             self.seen = {} if pairs[-1][1] + 1 == len(picture) else {picture: seen}
         return h
 
+    def read_all(
+        self,
+        ids: Sequence[int | Spot],
+        state: State,
+        stop: Callable[[], bool] = lambda: False,
+    ) -> None:
+        """Take in a text of any length, in pieces. Ends early when `stop` says so between two."""
+        pieces = [ids[i : i + self.step] for i in range(0, len(ids), self.step)]
+        for piece, coming in zip_longest(pieces, pieces[1:], fillvalue=()):
+            if stop():
+                return
+            self.read(piece, state, answer=False, coming=coming)
+
     def read(
-        self, tokens: Sequence[int | Spot], state: State, answer: bool = True
+        self,
+        tokens: Sequence[int | Spot],
+        state: State,
+        answer: bool = True,
+        coming: Sequence[int | Spot] = (),
     ) -> mx.array | None:
-        """Take in some tokens; returns (1, 1, words): how likely each word is to come next."""
+        """Take in some tokens; returns (1, 1, words): how likely each word is to come next.
+        `coming` are the tokens that will be read next: what the SSD has about them is fetched
+        meanwhile."""
         m, one, S = self.model, len(tokens) == 1, len(tokens)
         do = self.fast if one else self.plain
         numbers, at, places = self.numbers(tokens), mx.array(state.at), state.places
         shown = any(isinstance(t, Spot) for t in tokens)
-        words = self.words.start(groups(numbers, state.last, m.eos, self.odd, self.sizes))
+        last = [*state.last, *numbers][-2:]
+        rows = groups(numbers, state.last, m.eos, self.odd, self.sizes)
+        early, words = self.early or (None, None)
+        if words is None or not np.array_equal(early, rows):
+            words = self.words.start(rows)
+        self.early = None
         h = self.embed.start(np.array(numbers)[:, None])()
         if shown:
             h = self.show(tokens, h)
@@ -502,6 +528,9 @@ class Engine:
                     else state.words
                 )
                 *carry, state.words = do["words"](m.W, carry, words(), tail)
+                if coming:
+                    rows = groups(self.numbers(coming), last, m.eos, self.odd, self.sizes)
+                    self.early = rows, self.words.start(rows)
             after, s = m.L[min(i + 1, m.layers - 1)], state.layers.get(i)
             if m.attention[i]:
                 *asked, open_, h, back = do["look"](carry, L, at)
@@ -533,7 +562,7 @@ class Engine:
                 carry = [h, back, shared, x, share, slots, *self.pool.arrays]
             else:
                 carry = [h, back, shared, self.many(i, x, share, chosen)]
-        state.n, state.last = state.n + S, [*state.last, *numbers][-2:]
+        state.n, state.last = state.n + S, last
         if answer:
             return do["say"](m.end, carry)
         mx.eval(carry)
