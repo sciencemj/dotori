@@ -13,10 +13,13 @@
 
 import hashlib
 import math
+import re
+import subprocess
 from collections.abc import Sequence
 from dataclasses import dataclass, field
 from io import BytesIO
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from typing import Any, NamedTuple
 
 import mlx.core as mx
@@ -27,7 +30,9 @@ PATCH, MERGE = 16, 2  # the model looks at squares of 16 pixels, and 2 x 2 of th
 SIDE = PATCH * MERGE
 SMALLEST, MOST = 64, 2048  # tokens of a picture; it is made larger or smaller to fit
 LARGEST = 50_000_000  # pixels of a file: 150 MB while it is read
+TOO_LARGE = f"the picture has more than {LARGEST // 10**6} million pixels"
 KINDS = ("JPEG", "PNG", "WEBP", "GIF")
+HEIF = (b"heic", b"heix", b"heim", b"heis", b"hevc", b"mif1", b"msf1")  # photos of an iPhone
 
 
 @dataclass(frozen=True)
@@ -44,6 +49,8 @@ class Picture:
             from PIL import Image, ImageOps
         except ImportError:
             raise ValueError('pictures need Pillow: install "dotori[pictures]"') from None
+        if data[4:8] == b"ftyp" and data[8:12] in HEIF:
+            data = jpeg(data)
         try:
             with Image.open(BytesIO(data), formats=KINDS) as image:
                 size = image.size
@@ -55,10 +62,10 @@ class Picture:
                     image = image.convert("RGB")
         except Exception:  # a broken file can fail in any way
             raise ValueError(
-                f"this is not a picture that can be read ({', '.join(KINDS)})"
+                f"this is not a picture that can be read ({', '.join(KINDS)}, HEIC)"
             ) from None
         if size[0] * size[1] > LARGEST:
-            raise ValueError(f"the picture has more than {LARGEST // 10**6} million pixels")
+            raise ValueError(TOO_LARGE)
         height, width = fit(image.height, image.width)
         if (width, height) != image.size:
             image = image.resize((width, height), Image.Resampling.BICUBIC)
@@ -84,6 +91,29 @@ class Spot(NamedTuple):
 
     picture: Picture
     at: int
+
+
+def jpeg(data: bytes) -> bytes:
+    """A HEIC file as JPEG, made by a tool of macOS: Pillow cannot read HEIC. Nothing if that tool
+    cannot either."""
+    with TemporaryDirectory() as folder:
+        old, new = Path(folder, "a.heic"), Path(folder, "a.jpg")
+        old.write_bytes(data)
+
+        def sips(*what: str | Path) -> str:
+            run = ["/usr/bin/sips", *what]
+            return subprocess.run(run, capture_output=True, text=True, timeout=30).stdout
+
+        try:
+            sizes = re.findall(
+                r"pixel\w+: (\d+)", sips("-g", "pixelWidth", "-g", "pixelHeight", old)
+            )
+            if len(sizes) == 2 and int(sizes[0]) * int(sizes[1]) > LARGEST:
+                raise ValueError(TOO_LARGE)
+            sips("-s", "format", "jpeg", "-s", "formatOptions", "best", old, "--out", new)
+            return new.read_bytes()
+        except (OSError, subprocess.SubprocessError):
+            return b""
 
 
 def fit(height: int, width: int) -> tuple[int, int]:

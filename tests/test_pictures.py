@@ -3,6 +3,7 @@
 `uv run --group compare pytest` also compares with mlx-vlm, which shares no code with this."""
 
 import io
+import subprocess
 from collections.abc import Iterator
 from copy import deepcopy
 from pathlib import Path
@@ -153,6 +154,33 @@ def test_files_of_pictures():
         opened(Image.new("RGB", (3000, 10)))
     with pytest.raises(ValueError, match="million"):
         opened(Image.new("1", (10000, 5001)))
+
+
+@pytest.mark.skipif(not Path("/usr/bin/sips").exists(), reason="a tool of macOS")
+def test_photos_of_a_phone(tmp_path: Path):
+    old, new = tmp_path / "a.jpg", tmp_path / "a.heic"
+
+    def heic(image: Any, **more: Any) -> bytes:
+        image.save(old, "JPEG", **more)
+        run = ["/usr/bin/sips", "-s", "format", "heic", old, "--out", new]
+        subprocess.run(run, capture_output=True, check=True)
+        return new.read_bytes()
+
+    # as a phone writes it: the pixels lie on their side, and red is at the left when it is held up
+    image = Image.new("RGB", (640, 320), "blue")
+    image.paste("red", (0, 288, 640, 320))
+    turned = image.getexif()
+    turned[0x0112] = 6
+    data = heic(image, exif=turned)
+    assert data[4:8] == b"ftyp"
+    pixels = Picture.open(data).pixels
+    assert pixels.shape == (640, 320, 3)
+    assert pixels[:, :24, 0].min() > 200 and pixels[:, 40:, 0].max() < 60
+    with pytest.raises(ValueError, match="can be read"):
+        Picture.open(data[:300])
+    data = heic(Image.new("L", (10000, 5001)))
+    with pytest.raises(ValueError, match="million"):
+        Picture.open(data)
 
 
 def test_a_model_without_that_part_says_so(seeing: Engine, tmp_path: Path):
