@@ -1,0 +1,539 @@
+"""A conversation: what is asked and answered, how it is printed, and its screen. The model is a
+made-up one that says given words."""
+
+import asyncio
+import builtins
+import signal
+import sys
+import threading
+import time
+from collections import Counter
+from collections.abc import Awaitable, Callable, Iterator, Sequence
+from contextlib import contextmanager
+from pathlib import Path
+from types import SimpleNamespace
+from typing import Any
+
+import pytest
+from textual.widgets import Collapsible, Markdown, Static
+
+from dotori import cli, screens
+from dotori.acorn import ACORN, NOW
+from dotori.screens import Settings, Talk, ground
+
+
+class State:
+    def __init__(self) -> None:
+        self.n = 0
+
+    @contextmanager
+    def lend(self) -> Iterator["State"]:
+        yield self
+
+
+class Engine:
+    """Reads ten letters at a time and then says the next of `answers`, a word at a time."""
+
+    step = 10
+
+    def __init__(self, answers: Sequence[str]):
+        self.answers, self.spent = iter(answers), Counter[str]()
+        self.pool = SimpleNamespace(where={(0, 1): 0, (0, 2): 1, (3, 9): 2})
+        self.read: list[int] = []  # how many letters each time
+        self.closed = threading.Event()
+
+    def state(self) -> State:
+        return State()
+
+    def read_all(self, ids: str, state: State, stop: Callable[[], bool]) -> None:
+        self.read.append(len(ids))
+        for i in range(0, len(ids), self.step):
+            if stop():
+                return
+            state.n += len(ids[i : i + self.step])
+
+    def stream(self, ids: str, state: State, most: int, *_: Any) -> Iterator[str]:
+        for word in next(self.answers).split("_")[:most]:
+            self.spent["missing"] += 5
+            yield word
+
+    def close(self) -> None:
+        self.closed.set()
+
+
+class Words:
+    """A detokenizer: its tokens are words."""
+
+    last_segment = ""
+
+    def reset(self) -> None:
+        self.last_segment = ""
+
+    def add_token(self, word: str) -> None:
+        self.last_segment = word
+
+    def finalize(self) -> None:
+        self.last_segment = ""
+
+
+class Chat(cli.Chat):
+    def __init__(self, *answers: str, think: str = "low", context: int = 1000, most: int = 100):
+        self.args = SimpleNamespace(
+            think=think, context=context, max_tokens=most, temperature=None, top_p=None, top_k=20
+        )
+        self.engine, self.tokenizer = Engine(answers), SimpleNamespace(detokenizer=Words())
+        self.rule, self.messages, self.read, self.stop = None, [], [], False
+        self.state = self.engine.state()
+        self.size = self.unread = self.count = self.thoughts = 0
+        self.speed = self.dug = 0.0
+        self.think(think)
+
+    def tokens(self, ask: bool) -> Any:
+        """A letter is a token."""
+        text = self.effort + "".join(f"<{m['role'][0]}>{m['content']}" for m in self.messages)
+        return text + "<a>" * ask
+
+
+class Slow(Chat):
+    def ask(self, files: list[str], question: str) -> Iterator[tuple[str, str]]:
+        for piece in super().ask(files, question):
+            time.sleep(0.01)
+            yield piece
+
+
+def test_the_thoughts_are_kept_apart_and_not_in_the_next_question():
+    chat = Chat("Hm,_ easy._</think>\n\n_Yes_ it is.", "No.")
+    pieces = [(kind, new) for kind, new in chat.ask([], "Is it?") if new]
+    assert pieces == [
+        ("thought", "Hm,"),
+        ("thought", " easy."),
+        ("said", "Yes"),
+        ("said", " it is."),
+    ]
+    assert chat.messages[-1] == {"role": "assistant", "content": "Yes it is."}
+    assert (chat.count, chat.thoughts, chat.dug) == (
+        5,
+        3,
+        5,
+    )  # with the mark that ends the thoughts
+    assert chat.size == len("low<u>Is it?<a>") + 2 and chat.unread == 0
+
+    list(chat.ask([], "Sure?"))
+    assert chat.engine.read == [len("low<u>Is it?"), len("<a>Yes it is.<u>Sure?")]  # only the new
+    chat.think("off")
+    chat.engine.answers = iter(["Fine."])
+    assert list(chat.ask([], "Well?"))[0] == ("said", "Fine.")
+    assert chat.engine.read[-1] == len("off<u>Is it?<a>Yes it is.<u>Sure?<a><u>Well?")  # all
+
+
+def test_an_answer_that_is_stopped_is_kept_as_far_as_it_came():
+    chat = Chat("One_ two_ three", "Four", think="off")
+    for _, new in chat.ask([], "Count"):
+        chat.stop = new == " two"
+    assert chat.messages[-1]["content"] == "One two"
+    answer = chat.ask([], "On")
+    next(answer)
+    answer.close()  # as when the program is ended
+    assert [m["content"] for m in chat.messages] == ["Count", "One two", "On", "Four"]
+
+
+def test_a_question_that_is_stopped_while_it_is_read_is_left_out():
+    chat = Chat("Yes", "No", think="off")
+    question = "a long text " * 10
+    heard: list[int] = []
+
+    class Stop:  # another thread, after two pieces
+        def __get__(self, chat: Any, _: Any) -> bool:
+            heard.append(chat.unread)
+            return len(heard) > 2
+
+        def __set__(self, *_: Any) -> None:
+            pass
+
+    kind = type("Stopped", (Chat,), {"stop": Stop()})
+    chat.__class__ = kind
+    ((what, note),) = chat.ask([], question)
+    assert what == "note" and "without this question" in note
+    assert chat.messages == [] and chat.count == 0
+    size = len(f"off<u>{question}")
+    assert heard[:3] == [size, size - 10, size - 20]
+    chat.__class__ = Chat
+    chat.stop = False
+    assert chat.read == f"off<u>{question}"[:20] and chat.state.n == 20
+    assert [new for _, new in chat.ask([], question) if new] == ["Yes"]  # what was read counts
+    assert chat.engine.read == [size, size - 20]
+
+
+def test_too_long_a_question_changes_nothing():
+    chat = Chat("Yes", context=100)
+    with pytest.raises(ValueError, match="room for 100"):
+        list(chat.ask([], "x" * 100))
+    assert chat.messages == [] and [new for _, new in chat.ask([], "Hi") if new] == ["Yes"]
+
+
+def test_an_answer_is_printed(capsys: pytest.CaptureFixture[str]):
+    cli.say(Chat("Hm_</think>_Yes_ it is."), [], "Is it?")
+    out = capsys.readouterr().out
+    assert out.startswith("Hm\n\nYes it is.\n[4 tokens, ") and "GB of memory]" in out
+
+
+def test_ctrl_c_ends_a_printed_answer_and_twice_the_program(capsys: pytest.CaptureFixture[str]):
+    class Interrupted(Chat):
+        def ask(self, files: list[str], question: str) -> Iterator[tuple[str, str]]:
+            for piece in super().ask(files, question):
+                yield piece
+                if piece[1] == "One":
+                    for _ in range(int(question)):
+                        signal.raise_signal(signal.SIGINT)
+
+    before = signal.getsignal(signal.SIGINT)
+    chat = Interrupted("One_ two_ three", "One_ two", think="off")
+    cli.say(chat, [], "1")
+    assert capsys.readouterr().out.startswith("One\n[1 tokens, ")
+    with pytest.raises(KeyboardInterrupt):
+        cli.say(chat, [], "2")
+    assert signal.getsignal(signal.SIGINT) is before
+
+
+def test_a_script_can_ask_a_question_a_line(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+):
+    chats: list[Chat] = []
+    asked: list[tuple[str, str]] = []
+
+    class Noted(Chat):
+        def __init__(self, args: Any, folder: Path):
+            super().__init__()
+            chats.append(self)
+
+        def ask(self, files: list[str], question: str) -> Iterator[tuple[str, str]]:
+            asked.append((self.effort, question))
+            yield "said", "Yes"
+
+    lines = iter(
+        [
+            "Hi",
+            "",
+            "/think off",
+            "Why?",
+            "/think",
+            "/think hard",
+            "/think  xhigh ",
+            "/th?",
+            "/exit",
+            "No",
+        ]
+    )
+
+    def read(prompt: str) -> str:
+        for line in lines:
+            return line
+        raise EOFError
+
+    monkeypatch.setattr(cli, "Chat", Noted)
+    monkeypatch.setattr(cli, "model_folder", lambda args: Path("/nowhere"))
+    monkeypatch.setattr(builtins, "input", read)
+    monkeypatch.setattr(sys, "argv", ["dotori"])
+    monkeypatch.setattr(sys, "platform", "darwin")
+    monkeypatch.setattr(cli.platform, "machine", lambda: "arm64")
+    monkeypatch.setattr(sys.stdin, "isatty", lambda: False)
+    cli.main()
+    assert asked == [("low", "Hi"), ("off", "Why?"), ("xhigh", "/th?")] and len(chats) == 1
+    out = capsys.readouterr().out
+    assert out.count("Thinking: off") == 2 and out.count("Thinking: xhigh") == 1
+    assert "must be one of: off, low, high, xhigh" in out
+
+
+# The screen
+
+
+def on_screen(
+    make: Callable[[], Any],
+    use: Callable[[Talk, Any], Awaitable[None]],
+    size: tuple[int, int] = (90, 40),
+) -> Talk:
+    screen = Talk(SimpleNamespace(think="low", context=1000), make)
+
+    async def run() -> None:
+        async with screen.run_test(size=size) as pilot:
+            await pilot.pause()
+            await use(screen, pilot)
+
+    asyncio.run(run())
+    return screen
+
+
+async def until(true: Callable[[], Any]) -> None:
+    for _ in range(300):
+        if true():
+            return
+        await asyncio.sleep(0.02)
+    raise AssertionError("it did not come")
+
+
+async def ask(screen: Talk, pilot: Any, question: str) -> None:
+    screen.question.insert(question)
+    await pilot.press("enter")
+    await until(lambda: screen.record and screen.question.text == "" and not screen.busy)
+
+
+def say(screen: Talk, part: str) -> str:
+    return " ".join(" ".join(str(s.render()).split()) for s in screen.query(part).results(Static))
+
+
+def test_the_screen_shows_question_thoughts_and_answer():
+    chat = Chat("Hm,_ easy._</think>\n\n_**Yes**_ it is.", "No.")
+
+    async def use(screen: Talk, pilot: Any) -> None:
+        await ask(screen, pilot, "이건 도토리야?")
+        assert say(screen, ".you") == "이건 도토리야?"
+        box = screen.query_one(Collapsible)
+        assert box.collapsed and box.title == "Thought for 3 tokens"
+        assert screen.query_one(Markdown).source == "**Yes** it is."
+        assert "5 tokens" in say(screen, ".quiet") and "5 dug up a word" in say(screen, "#ground")
+        assert f"think low · {chat.size} / 1,000 tokens" in say(screen, "#status")
+        await ask(screen, pilot, "Sure?")
+        # it ended within its thoughts: they stay open
+        assert [box.collapsed for box in screen.query(Collapsible)] == [True, False]
+        assert len(screen.query(Markdown)) == 1 and len(screen.query(".quiet")) == 2
+
+    screen = on_screen(lambda: chat, use)
+    assert "".join(screen.record) == (
+        "> 이건 도토리야?\n\n**Yes** it is.\n\n> Sure?\n\n"  # the second one only thought
+    )
+
+
+def test_keys_of_the_question():
+    async def use(screen: Talk, pilot: Any) -> None:
+        q = screen.question
+        await pilot.press("enter")  # nothing to send
+        assert not screen.record
+        await pilot.press("a", "ctrl+j", "b")
+        assert q.text == "a\nb"
+        await ask(screen, pilot, "")
+        await ask(screen, pilot, "second")
+        assert [r.split("\n\n")[0] for r in screen.record] == ["> a\nb", "> second"]
+        await pilot.press("n", "e", "w", "up")
+        assert q.text == "second"
+        await pilot.press("up")
+        assert q.text == "a\nb"
+        await pilot.press("up")  # within the text
+        assert q.text == "a\nb" and q.cursor_location[0] == 0
+        await pilot.press("up", "down", "down")
+        assert q.text == "second"
+        await pilot.press("down", "down")
+        assert q.text == "new"
+        await pilot.press("home", "ctrl+d")
+        assert q.text == "ew" and screen.is_running
+        q.text = ""
+        await pilot.press("ctrl+d")
+        await pilot.pause()
+        assert not screen.is_running
+
+    on_screen(lambda: Chat("Yes", "Yes", think="off"), use)
+
+
+@pytest.mark.parametrize("key", ["escape", "ctrl+c"])
+def test_an_answer_can_be_stopped_and_the_next_question_waits(key: str):
+    chat = Slow("_word" * 100, "Yes", think="off")
+
+    async def use(screen: Talk, pilot: Any) -> None:
+        screen.question.insert("Go")
+        await pilot.press("enter")
+        await until(lambda: chat.count > 5)
+        screen.question.insert("next")
+        await pilot.press("enter")  # not now: it stays there
+        assert screen.question.text == "next" and len(screen.record) == 1
+        await pilot.press(key)
+        await until(lambda: not screen.busy)
+        assert 5 < chat.count < 100
+        await pilot.press("enter")
+        await until(lambda: len(screen.record) == 2 and not screen.busy)
+
+    screen = on_screen(lambda: chat, use)
+    assert screen.record[1] == "> next\n\nYes\n\n"
+
+
+def test_commands_and_mistakes_are_answered_without_the_model():
+    chat = Chat("Yes", context=100)
+
+    async def use(screen: Talk, pilot: Any) -> None:
+        for text, note in (
+            ("/think", "Thinking: low"),
+            ("/think high", "Thinking: high"),
+            ("/think hard", "must be one of: off, low, high, xhigh"),
+            ("/picture", "write /picture FILE question"),
+            ("/picture /nowhere.jpg What?", "No such file"),
+            ("x" * 100, "room for 100"),
+        ):
+            await ask(screen, pilot, text)
+            assert note in str(list(screen.query(".note"))[-1].render())
+        assert "think high" in say(screen, "#status") and chat.engine.read == []
+        await ask(screen, pilot, "Hi")
+        assert len(chat.engine.read) == 1
+
+    on_screen(lambda: chat, use)
+
+
+def test_a_question_can_be_asked_while_the_model_is_opened():
+    ready = threading.Event()
+
+    def make() -> Chat:
+        ready.wait(5)
+        return Chat("Yes", think="off")
+
+    async def use(screen: Talk, pilot: Any) -> None:
+        screen.question.insert("Hi")
+        await pilot.press("enter")
+        await until(lambda: "Opening the model" in say(screen, ".quiet"))
+        ready.set()
+        await until(lambda: not screen.busy)
+        assert screen.query_one(Markdown).source == "Yes"
+
+    on_screen(make, use)
+
+
+@pytest.mark.parametrize("when", ["opening", "answering"])
+def test_what_breaks_is_told_after_the_screen_has_gone(
+    when: str, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+):
+    class Broken(Chat):
+        def ask(self, files: list[str], question: str) -> Iterator[tuple[str, str]]:
+            yield "said", "Ye"
+            raise RuntimeError("no GPU")
+
+    def make() -> Chat:
+        if when == "opening":
+            raise RuntimeError("no GPU")
+        return Broken(think="off")
+
+    screen = Talk(SimpleNamespace(think="low", context=1000), make)
+
+    def run() -> None:
+        async def use() -> None:
+            async with screen.run_test() as pilot:
+                screen.question.insert("Hi")
+                await pilot.press("enter")
+                await until(lambda: not screen.is_running)
+
+        asyncio.run(use())
+
+    monkeypatch.setattr(screen, "run", run)
+    with pytest.raises(RuntimeError, match="no GPU"):
+        screen.talk()
+    if when == "answering":
+        assert screen.chat.engine.closed.is_set() and "> Hi\n\nYe" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("size", [(80, 24), (50, 16), (200, 60)])
+def test_the_question_and_the_end_of_the_answer_can_be_seen(size: tuple[int, int]):
+    chat = Chat("_".join(f"line {n}\n\n" for n in range(60)) + "_the end", think="off")
+
+    async def use(screen: Talk, pilot: Any) -> None:
+        await ask(screen, pilot, "Write")
+        screen.question.insert("one\ntwo")
+        await pilot.pause(0.2)
+        picture = screen.export_screenshot().replace("&#160;", " ")
+        for text in ("the end", "one", "two", "send", "dotori"):
+            assert text in picture, text
+        assert "3 acorns · 5 dug up a word" in say(screen, "#ground")
+        await pilot.press("pageup")
+        await pilot.pause(0.5)
+        assert "the end" not in screen.export_screenshot().replace("&#160;", " ")
+
+    on_screen(lambda: chat, use, size)
+
+
+def test_the_store_is_high_where_many_experts_are_and_bright_where_one_came():
+    held = [(0, e) for e in range(100)] + [(1, e) for e in range(50)] + [(2, 0)]
+    text = ground(held, {(1, 7)}, layers=4)
+    assert text.plain == "█▅▂▁"
+    assert [str(s.style) for s in text.spans[:3]] == [ACORN, NOW, ACORN]
+    assert ground([], set()).plain == "▁" * 40
+    assert screens.acorn().plain.count("\n") == 8
+
+
+def test_exit_ends_the_conversation_also_during_an_answer():
+    chat = Slow("_word" * 100, think="off")
+
+    async def use(screen: Talk, pilot: Any) -> None:
+        screen.question.insert("Go")
+        await pilot.press("enter")
+        await until(lambda: chat.count > 5)
+        screen.question.insert("/exit")
+        await pilot.press("enter")
+        await pilot.pause()
+        assert not screen.is_running
+
+    screen = on_screen(lambda: chat, use)
+    assert len(screen.record) == 1 and "/exit" not in screen.record[0]
+
+
+@pytest.mark.parametrize("command", ["/setting", "/settings"])
+def test_the_settings_open_over_a_conversation_and_it_goes_on(
+    command: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path))
+    chat = Slow("_word" * 60, "Yes", think="high")  # by a flag or /think; the file says low
+    chat.args.temperature = 0.7
+
+    async def use(screen: Talk, pilot: Any) -> None:
+        screen.args = chat.args  # one and the same, as in cli.main
+        screen.question.insert("Go")
+        await pilot.press("enter")
+        await until(lambda: chat.count > 5)
+        screen.question.insert(command)
+        await pilot.press("enter")
+        await pilot.pause()
+        top: Any = screen.screen
+        assert isinstance(top, Settings) and "q back" in str(top.query_one("#keys").render())
+        count = chat.count
+        await until(lambda: chat.count > count + 5)  # the answer goes on meanwhile
+
+        async def change(name: str, value: str) -> str:
+            while top.here != name:
+                await pilot.press("enter" if top.here in top.folded else "down")
+            await pilot.press("enter", "ctrl+u", *value, "enter")
+            await pilot.pause()
+            return str(top.query_one("#note").render())
+
+        assert "next start" in await change("pool_gb", "3")
+        assert "next answer" in await change("context", "2000")
+        await pilot.press("escape")
+        await until(lambda: not screen.busy and chat.args.context == 2000)
+        notes = " ".join(str(n.render()) for n in screen.query(".note").results(Static))
+        assert "next answer on: " in notes and "2,000 tokens" in notes
+        assert "next start on: " in notes and "3.0 GB" in notes
+        # what was not changed there stays as it was in this conversation
+        assert chat.effort == "high" and chat.args.temperature == 0.7
+        assert not hasattr(chat.args, "pool_gb")
+        assert screen.focused is screen.question and say(screen, ".you") == "Go"
+
+        await ask(screen, pilot, command)
+        await pilot.press("q")  # nothing changed: nothing is said
+        await pilot.pause()
+        assert len(screen.query(".note")) == 2
+        await ask(screen, pilot, "Sure?")
+        assert len(chat.messages) == 4
+
+    on_screen(lambda: chat, use)
+
+
+def test_think_changed_in_the_settings_counts_in_the_conversation(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path))
+    chat = Chat()
+
+    async def use(screen: Talk, pilot: Any) -> None:
+        screen.args = chat.args
+        screen.question.insert("/settings")
+        await pilot.press("enter")
+        await pilot.pause()
+        top: Any = screen.screen
+        while top.here != "think":
+            await pilot.press("down")
+        await pilot.press("right", "escape")
+        await until(lambda: chat.effort == "high")
+
+    on_screen(lambda: chat, use)

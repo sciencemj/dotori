@@ -2,47 +2,33 @@
 
 Every number comes from README.md or from src/dotori/engine.py."""
 
+import sys
 from html import escape
 from pathlib import Path
 from random import Random
 
 HERE = Path(__file__).parent
-SOIL, FREE, IDLE, INK, SOFT = "#241c17", "#43362e", "#6b5443", "#fbf1e3", "#c9b8a6"
-ACORN, REST, NOW, NEXT = "#cf8233", "#a5917f", "#ffe9b8", "#4f93d8"
+sys.path.insert(0, str(HERE.parent / "src"))
+
+from dotori.acorn import (  # noqa: E402
+    ACORN,
+    COLOURS,
+    FREE,
+    IDLE,
+    INK,
+    NEXT,
+    NOW,
+    PIXELS,
+    REST,
+    SOFT,
+    SOIL,
+)
+
 FONT = (
     "system-ui,-apple-system,'Segoe UI','Apple SD Gothic Neo','Malgun Gothic','Noto Sans CJK KR',"
     "'Noto Sans KR',sans-serif"
 )
 LEFT = "left for macOS and other programs", "macOS와 다른 프로그램의 몫"
-
-COLOURS = {
-    "k": "#3a2213",  # outline
-    "d": "#6b4020",  # cap: dark, middle, light
-    "c": "#95602f",
-    "l": "#bd8443",
-    "s": "#b8682a",  # nut: shade, middle, light, shine
-    "n": "#dd8f3d",
-    "h": "#f3b862",
-    "w": "#fde6b0",
-}
-PIXELS = """
-.......kkkk.....
-.......kck......
-.....kkkkkk.....
-...kkclclcdkk...
-..klclclcdcddk..
-..kclclclcdcdk..
-..kkkkkkkkkkkk..
-...khhnnnnssk...
-...khwnnnnssk...
-...khwhnnnssk...
-...khhnnnnssk...
-...kkhnnnsskk...
-....khnnnssk....
-....kkhnnskk....
-.....kknskk.....
-......kkkk......
-""".split()
 
 
 def box(x: float, y: float, w: float, h: float, fill: str) -> str:

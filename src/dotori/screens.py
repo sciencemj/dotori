@@ -1,0 +1,853 @@
+"""The full-screen part. dotori is Korean for acorn: the experts of the model are the acorns, buried
+on the SSD, and memory is the store for those used last."""
+
+import math
+import os
+import shutil
+import subprocess
+import time
+from collections import Counter
+from collections.abc import Callable, Collection, Iterable, Iterator
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+from queue import SimpleQueue
+from typing import Any
+
+from rich.text import Text
+from textual import events
+from textual.app import App, ComposeResult
+from textual.binding import Binding
+from textual.containers import Container, VerticalScroll
+from textual.message import Message
+from textual.screen import Screen
+from textual.theme import Theme
+from textual.widgets import Collapsible, Input, Markdown, OptionList, Static, TextArea
+from textual.widgets.option_list import Option
+
+from dotori import settings
+from dotori.acorn import ACORN, COLOURS, FREE, INK, NEXT, NOW, PIXELS, SOFT, SOIL
+
+LIGHT = COLOURS["h"]
+SMALL = "▀", f"{COLOURS['c']} on {COLOURS['n']}"  # an acorn of one letter; the emoji is a chestnut
+
+
+def acorn() -> Text:
+    """The acorn of the README; a letter holds two pixels, one above the other."""
+    picture = Text(no_wrap=True)
+    for above, below in zip(PIXELS[::2], PIXELS[1::2], strict=True):
+        for a, b in zip(above, below, strict=True):
+            top, bottom = COLOURS.get(a), COLOURS.get(b)
+            if top:
+                picture.append("▀", f"{top} on {bottom}" if bottom else top)
+            else:
+                picture.append("▄" if bottom else " ", bottom or "")
+        picture.append("\n")
+    return picture
+
+
+def store(values: dict[str, Any]) -> Text:
+    """The memory of this Mac, a square for each GB (or more GB, on a large one), and what these
+    settings take of it."""
+    short, most = settings.memory(values)
+    ram = settings.ram_gb()
+    unit = max(1, math.ceil(ram / 32))
+    text = Text()
+    for n in range(round(ram / unit)):
+        middle = (n + 0.5) * unit
+        text.append("■ ", ACORN if middle < short else LIGHT if middle < most else FREE)
+    text.append(f"  a square is {unit} GB\n", SOFT)
+    text.append("■ ", ACORN).append(f"about {short:.1f} GB for a short question\n")
+    text.append("■ ", LIGHT).append(f"up to {most:.1f} GB for {values['context']:,} tokens\n")
+    text.append("■ ", FREE).append(f"for macOS and other programs, of {ram:.0f} GB")
+    if settings.tight(values):
+        text.append("\nThat is too much beside macOS and other programs: ", f"bold {LIGHT}")
+        text.append("it can get very slow.", f"bold {LIGHT}")
+    return text
+
+
+class Told:
+    """Something with parts that can be told what to say."""
+
+    query_one: Any
+
+    def tell(self, where: str, what: str | Text) -> None:
+        part = self.query_one(where, Static)
+        part.update(what if isinstance(what, Text) else Text(what))
+        if where == "#note":
+            part.display = bool(what)
+
+
+class Burrow[Result](Told, App[Result]):
+    """What the screens have in common."""
+
+    ENABLE_COMMAND_PALETTE = False
+    HORIZONTAL_BREAKPOINTS = [(0, "-narrow"), (76, "-wide")]
+    VERTICAL_BREAKPOINTS = [(0, "-low"), (30, "-high")]
+    CSS = f"""
+    Screen {{ background: {SOIL}; color: {INK}; }}
+    #title {{ padding: 1 2 0 2; color: {SOFT}; }}
+    #store {{ padding: 1 2; height: auto; }}
+    #body {{ height: 1fr; layout: horizontal; }}
+    .-narrow #body {{ layout: vertical; }}
+    OptionList, OptionList:focus {{
+        background: {SOIL}; background-tint: {SOIL} 0%; border: none; padding: 0 1;
+        height: 1fr; width: 1fr;
+    }}
+    OptionList > .option-list--option {{ color: {INK}; padding: 0 1; }}
+    OptionList > .option-list--option-disabled {{ color: {LIGHT}; text-style: bold; }}
+    OptionList > .option-list--option-highlighted,
+    OptionList:focus > .option-list--option-highlighted {{
+        background: {COLOURS["d"]}; color: {INK}; text-style: bold;
+    }}
+    .-wide #list {{ width: 43; }}
+    #side {{ width: 1fr; height: 1fr; padding: 0 2; border-left: solid {FREE}; }}
+    .-narrow #side {{ width: 100%; height: auto; max-height: 60%; border-left: none; }}
+    #edit, #edit:focus {{
+        display: none; border: round {ACORN};
+        background: {SOIL}; background-tint: {SOIL} 0%;
+    }}
+    #edit.open {{ display: block; }}
+    #note {{ color: {LIGHT}; margin: 0 0 1 0; height: auto; }}
+    #keys {{ padding: 1 2 0 2; height: 2; color: {SOFT}; }}
+    .-low #title {{ padding: 0 2; }}
+    .-low #keys {{ padding: 0 2; height: 1; }}
+    """
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.register_theme(
+            Theme(
+                "soil",
+                primary=ACORN,
+                secondary=NEXT,
+                accent=LIGHT,
+                foreground=INK,
+                background=SOIL,
+                surface=SOIL,
+                panel=FREE,
+            )
+        )
+        self.theme = "soil"
+
+    def copy_to_clipboard(self, text: str) -> None:
+        """Also for terminals that do not let a program copy, such as Apple's."""
+        super().copy_to_clipboard(text)
+        env = os.environ | {"LC_CTYPE": "UTF-8"}
+        subprocess.run(["pbcopy"], input=text.encode(), env=env, check=False)
+
+
+class Rows(OptionList):
+    """A first click only shows what a row is about."""
+
+    async def _on_click(self, event: events.Click) -> None:
+        row = event.style.meta.get("option")
+        if row is not None and row != self.highlighted:
+            event.prevent_default()
+            self.highlighted = row
+
+
+class Settings(Told, Screen[None]):
+    """The settings; `live` are those that a conversation takes over when it goes on."""
+
+    BINDINGS = [
+        Binding("left", "step(-1)"),
+        Binding("right,space", "step(1)"),
+        Binding("d", "default"),
+        Binding("q,escape", "leave"),
+    ]
+
+    def __init__(self, live: Collection[str] = ()) -> None:
+        super().__init__()
+        self.live, self.leave = live, "q back" if live else "q quit"
+        self.values, wrong = settings.load()
+        self.folded = {"Server", "Advanced"}
+        self.warning = (
+            f"The file: {'; '.join(wrong)}. The next change replaces it." if wrong else ""
+        )
+
+    def compose(self) -> ComposeResult:
+        home = str(settings.path()).replace(str(Path.home()), "~")
+        yield Static(
+            Text.assemble(SMALL, (" dotori settings", f"bold {INK}"), f"   {home}"), id="title"
+        )
+        yield Static(id="store")
+        with Container(id="body"):
+            yield Rows(id="list")
+            with VerticalScroll(id="side", can_focus=False):
+                yield Input(id="edit", select_on_focus=False)
+                yield Static(id="note")
+                yield Static(id="about")
+        yield Static(id="keys")
+
+    def on_mount(self) -> None:
+        self.list = self.query_one(Rows)
+        self.edit = self.query_one(Input)
+        self.fill()
+        self.list.highlighted = 1  # below the first heading
+
+    @property
+    def here(self) -> str:
+        """The setting that is chosen; the title of a group if that is."""
+        return (self.list.highlighted_option and self.list.highlighted_option.id) or ""
+
+    def row(self, name: str) -> Text:
+        s, value = settings.SETTINGS[name], self.values[name]
+        text = settings.shown(name, value)
+        if name == "model" and value:
+            text = Path(value).name
+        row = Text(no_wrap=True, overflow="ellipsis")
+        row.append("• ", LIGHT if value != s.default else FREE)
+        return row.append(f"{s.label:22}").append(text, LIGHT if value != s.default else SOFT)
+
+    def fill(self) -> None:
+        rows: list[Option] = []
+        for group, names in settings.GROUPS.items():
+            changed = sum(self.values[n] != s.default for n, s in names.items())
+            if group in ("Server", "Advanced"):
+                sign = "▸" if group in self.folded else "▾"
+                more = f"{len(names)} settings" + (f", {changed} changed" if changed else "")
+                rows.append(Option(Text(f"{sign} {group:22}{more}", LIGHT), id=group))
+            else:
+                rows.append(Option(Text(group), disabled=True))
+            if group not in self.folded:
+                rows += [Option(self.row(name), id=name) for name in names]
+        here = self.here
+        self.list.set_options(rows)
+        if here:
+            self.list.highlighted = self.list.get_option_index(here)
+
+    def show(self) -> None:
+        """What is chosen, and the memory with the value that is being typed."""
+        name, values = self.here, self.values
+        if self.edit.has_class("open"):
+            try:
+                values = values | {name: settings.check(name, self.edit.value)}
+            except ValueError:
+                pass  # not a value yet
+        self.tell("#store", store(values))
+        if name in settings.GROUPS:
+            labels = [s.label for s in settings.GROUPS[name].values()]
+            self.tell("#about", Text.assemble((name, "bold"), "\n\n" + "\n".join(labels)))
+            self.tell("#keys", f"↑↓ choose   ⏎ open or close   {self.leave}")
+            return
+        s = settings.SETTINGS[name]
+        text = Text.assemble((s.label, "bold"), f"\n\n{s.about[0].upper()}{s.about[1:]}.\n")
+        if name == "model" and self.values[name]:
+            text.append(f"\nNow {self.values[name]}")
+        if s.choices:
+            text.append(f"\nOne of {', '.join(s.choices)}")
+        elif s.high:
+            text.append(f"\nFrom {s.low:,} to {s.high:,}")
+        text.append(f"\nDefault {settings.shown(name, s.default)}")
+        flag = name.replace("_", "-")
+        text.append(f"\n\n{name} in the file, --{flag} for one run", SOFT)
+        self.tell("#about", text)
+        if self.edit.has_class("open"):
+            self.tell("#keys", "⏎ save   esc leave as it was   ^U clear")
+        else:
+            change = "←→ change" if s.choices else "⏎ change"
+            self.tell("#keys", f"↑↓ choose   {change}   d default   {self.leave}")
+
+    def change(self, value: Any) -> bool:
+        name = self.here
+        try:
+            new = self.values | {name: settings.check(name, value)}
+            settings.save(new)
+        except ValueError as error:
+            self.tell("#note", f"It {error}.")
+            return False
+        except OSError as error:
+            self.tell("#note", f"Not saved: {error}")
+            return False
+        self.values = new
+        self.list.replace_option_prompt(name, self.row(name))
+        when = "answer" if name in self.live else "start"
+        self.tell("#note", f"Saved. It counts from the next {when} on.")
+        self.show()
+        return True
+
+    def close(self) -> None:
+        self.edit.remove_class("open")
+        self.list.disabled = False
+        self.list.focus()
+        self.show()
+
+    def action_step(self, step: int) -> None:
+        name = self.here
+        if name in settings.SETTINGS and (choices := settings.SETTINGS[name].choices):
+            self.change(choices[(choices.index(self.values[name]) + step) % len(choices)])
+
+    def action_default(self) -> None:
+        if self.here in settings.SETTINGS:
+            self.change(settings.SETTINGS[self.here].default)
+
+    def action_leave(self) -> None:
+        if self.edit.has_class("open"):
+            self.tell("#note", "")
+            self.close()
+        else:
+            self.dismiss()
+
+    def on_option_list_option_highlighted(self) -> None:
+        self.tell("#note", self.warning)  # until the next move
+        self.warning = ""
+        self.show()
+
+    def on_option_list_option_selected(self) -> None:
+        name = self.here
+        if name in settings.GROUPS:
+            self.folded ^= {name}
+            self.fill()
+        elif settings.SETTINGS[name].choices:
+            self.action_step(1)
+        else:
+            value = self.values[name]
+            self.edit.password = name == "api_key"
+            self.edit.value = "" if name == "api_key" or value is None else str(value)
+            self.edit.cursor_position = len(self.edit.value)
+            self.edit.add_class("open")
+            self.list.disabled = True  # a click elsewhere must not change what is being typed
+            self.edit.focus()
+            self.tell("#note", "")
+            self.show()
+
+    def on_input_changed(self) -> None:
+        self.show()
+
+    def on_input_submitted(self) -> None:
+        if self.change(self.edit.value):
+            self.close()
+
+
+class SettingsApp(Burrow[None]):
+    """`dotori settings`."""
+
+    def on_mount(self) -> None:
+        self.push_screen(Settings(), lambda _: self.exit())
+
+
+LOOKS = 15  # a second, at what the model has done
+SPARING = 3.0  # GB for experts: 1.5 GB less in all, answers were 12 to 16% slower than with 4.5
+STEPS = {
+    "The model": "The model takes 32 GB. Most of that are its 10,240 experts, the acorns: they "
+    "stay buried on the SSD, and only those that are needed are dug up.",
+    "Memory": "The experts used last stay in memory, the store. The larger it is, the less has to "
+    "be dug up again. In brackets: what all of dotori takes.",
+    "Length of a conversation": "How much the model remembers of a conversation, with its answers. "
+    "1,000 tokens are about two pages of English.",
+    "Thinking": "How long the model thinks before it answers. In a conversation /think changes it.",
+    "All set": "\n\n`dotori settings` changes this later. `dotori serve` is for other programs.",
+}
+LENGTHS = {16000: "a long chat", 64000: "about 120 pages", 128000: "about 250 pages"}
+LIVE = "think", "context", "max_tokens", "temperature", "top_p", "top_k"  # need no new start
+EFFORTS = {
+    "off": "answers at once",
+    "low": "a short thought first",
+    "high": "longer, for harder questions",
+    "xhigh": "as long as it likes; that can take minutes",
+}
+
+
+def downloaded() -> bool:
+    from huggingface_hub import try_to_load_from_cache
+
+    from dotori.cli import REPO
+
+    return isinstance(try_to_load_from_cache(REPO, "experts.bin"), str)
+
+
+def free_gb() -> float:
+    """The room on the disk that a download goes to."""
+    from huggingface_hub.constants import HF_HUB_CACHE
+
+    folder = Path(HF_HUB_CACHE).absolute()
+    while not folder.exists():
+        folder = folder.parent
+    return shutil.disk_usage(folder).free / 1e9
+
+
+class Setup(Burrow[str]):
+    """The first settings, one question after the other. Gives "start" or "saved"; None: the user
+    left, and nothing was saved."""
+
+    BINDINGS = [Binding("escape,left", "back"), Binding("q", "quit")]
+    CSS = f"""{Burrow.CSS}
+    #head {{ layout: horizontal; height: 9; padding: 1 2 0 2; }}
+    #acorn {{ width: 19; }}
+    #title {{ width: 1fr; padding: 2 0 0 0; }}
+    .-low #head {{ height: 4; }}
+    .-low #acorn {{ display: none; }}
+    .-low #title {{ padding: 0; }}
+    .-low #store {{ padding: 0 2; }}
+    #about {{ padding: 1 2; height: auto; }}
+    #list, #list:focus {{ height: auto; padding: 0 1; }}
+    #edit, #edit:focus {{ margin: 0 2; }}
+    #note {{ padding: 0 2; margin: 0; }}
+    .-wide #list {{ width: 100%; }}
+    #store {{ height: 1fr; }}
+    """
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.values, _ = settings.load()
+        self.step = 0
+        self.ways: list[dict[str, Any] | str] = []  # what each choice sets, or else does
+        if not settings.path().exists() and settings.tight(self.values):
+            self.values["pool_gb"] = SPARING
+
+    def compose(self) -> ComposeResult:
+        with Container(id="head"):
+            yield Static(acorn(), id="acorn")
+            yield Static(id="title")
+        yield Static(id="about")
+        yield OptionList(id="list")
+        yield Input(id="edit", placeholder="The folder; it can be dropped here")
+        yield Static(id="note")
+        yield Static(id="store")
+        yield Static(id="keys")
+
+    def on_mount(self) -> None:
+        self.list, self.edit = self.query_one(OptionList), self.query_one(Input)
+        self.ask()
+
+    def choices(self) -> dict[str, dict[str, Any] | str]:
+        v = self.values
+        if self.step == 0:
+            free = free_gb()
+            get = f"Download it, once ({free:.0f} GB are free on this disk)"
+            if downloaded():
+                get = "Use the one that was downloaded before"
+            elif free < 33:
+                get = f"Download it: needs 33 GB, but only {free:.0f} GB are free on this disk"
+            keep = {f"Use {v['model']}": {"model": v["model"]}} if v["model"] else {}
+            way: dict[str, Any] | str = "full" if get.startswith("Download it:") else {"model": ""}
+            return {**keep, get: way, "It is on this Mac: name the folder": "type"}
+        if self.step == 1:
+            fast = settings.SETTINGS["pool_gb"].default
+            ways = {f"Fast: {fast} GB of experts": fast, f"Sparing: {SPARING} GB, slower": SPARING}
+            return self.numbers("pool_gb", ways)
+        if self.step == 2:
+            return self.numbers("context", {f"{n:,} tokens, {x}": n for n, x in LENGTHS.items()})
+        if self.step == 3:
+            return {f"{how:6} {about}": {"think": how} for how, about in EFFORTS.items()}
+        return {"Save, and start to talk": "start", "Only save": "saved"}
+
+    def numbers(self, name: str, ways: dict[str, Any]) -> dict[str, dict[str, Any] | str]:
+        """The choices for a number, and what it is now if that is another one."""
+        now = self.values[name]
+        if now not in ways.values():
+            ways = {f"As it is now: {settings.shown(name, now)}": now, **ways}
+        most = {n: settings.memory(self.values | {name: n}) for n in ways.values()}
+        end = "{0:.1f} to {1:.1f} GB" if name == "pool_gb" else "up to {1:.1f} GB"
+        return {f"{words} ({end.format(*most[n])})": {name: n} for words, n in ways.items()}
+
+    def ask(self) -> None:
+        title, about = list(STEPS.items())[self.step]
+        done = Text()
+        for n in range(len(STEPS)):
+            done.append(*(SMALL if n <= self.step else ("·", SOFT))).append(" ")
+        self.tell("#title", done.append(f"\n\n{title}", f"bold {INK}"))
+        if self.step == len(STEPS) - 1:
+            names = ("model", "pool_gb", "context", "think")
+            rows = [(settings.SETTINGS[n].label, settings.shown(n, self.values[n])) for n in names]
+            about = "\n".join(f"{label:22}{value}" for label, value in rows) + about
+        self.tell("#about", about)
+        self.tell("#note", "")
+        choices = self.choices()
+        self.ways = list(choices.values())
+        self.list.set_options([Text(words) for words in choices])
+        same = [isinstance(w, dict) and w.items() <= self.values.items() for w in self.ways]
+        self.list.highlighted = same.index(True) if True in same else 0
+        back = "esc back" if self.step else "esc quit"
+        self.tell("#keys", f"↑↓ choose   ⏎ next   {back}")
+
+    def on_option_list_option_highlighted(self) -> None:
+        way = self.ways[self.list.highlighted or 0]
+        values = self.values | (way if isinstance(way, dict) else {})
+        self.tell("#store", store(values) if self.step else "")
+
+    def on_option_list_option_selected(self) -> None:
+        way = self.ways[self.list.highlighted or 0]
+        if isinstance(way, dict):
+            self.go_on(way)
+        elif way == "type":
+            self.list.disabled = True
+            self.edit.add_class("open")
+            self.edit.focus()
+            self.tell("#keys", "⏎ next   esc back")
+        elif way == "full":
+            self.tell("#note", "Make room for it first, or name a folder that holds the model.")
+        else:
+            try:
+                settings.save(self.values)
+            except OSError as error:
+                self.tell("#note", f"Not saved: {error}")
+            else:
+                self.exit(way)
+
+    def go_on(self, new: dict[str, Any]) -> None:
+        self.values |= new
+        self.step += 1
+        self.ask()
+
+    def close(self) -> None:
+        self.edit.remove_class("open")
+        self.list.disabled = False
+        self.list.focus()
+
+    def on_input_submitted(self) -> None:
+        try:
+            folder = settings.check("model", self.edit.value or "?")
+        except ValueError as error:
+            return self.tell("#note", f"It {error}.")
+        self.close()
+        self.go_on({"model": folder})
+
+    def action_back(self) -> None:
+        if self.edit.has_class("open"):
+            self.close()
+            self.ask()
+        elif self.step:
+            self.step -= 1
+            self.ask()
+        else:
+            self.exit()
+
+
+class Question(TextArea):
+    """Where the user writes. Enter sends it, and up in the first line brings earlier ones back."""
+
+    BINDINGS = [Binding("ctrl+j,shift+enter,alt+enter", "new_line")]
+
+    class Asked(Message):
+        pass
+
+    def __init__(self, **more: Any) -> None:
+        super().__init__(**more)
+        self.earlier: list[str] = []
+        self.at = 0  # in `earlier`; its length: the new one, which `kept` holds meanwhile
+        self.kept = ""
+
+    async def _on_key(self, event: events.Key) -> None:
+        if event.key == "enter":
+            event.stop()
+            event.prevent_default()
+            self.post_message(self.Asked())
+
+    def action_new_line(self) -> None:
+        self.insert("\n")
+
+    def sent(self) -> None:
+        self.earlier.append(self.text)
+        self.at, self.kept = len(self.earlier), ""
+        self.text = ""
+
+    def turn(self, step: int) -> None:
+        if not 0 <= self.at + step <= len(self.earlier):
+            return
+        if self.at == len(self.earlier):
+            self.kept = self.text
+        self.at += step
+        self.text = [*self.earlier, self.kept][self.at]
+        self.move_cursor(self.document.end)
+
+    def action_cursor_up(self, select: bool = False) -> None:
+        if not select and self.wrapped_document.location_to_offset(self.cursor_location).y == 0:
+            self.turn(-1)
+        else:
+            super().action_cursor_up(select)
+
+    def action_cursor_down(self, select: bool = False) -> None:
+        last = self.wrapped_document.location_to_offset(self.document.end).y
+        here = self.wrapped_document.location_to_offset(self.cursor_location).y
+        if not select and here == last:
+            self.turn(1)
+        else:
+            super().action_cursor_down(select)
+
+    def action_delete_right(self) -> None:
+        if self.text:
+            super().action_delete_right()
+        else:  # Ctrl-D, as in a shell
+            self.app.exit()
+
+    def action_cursor_page_up(self) -> None:
+        self.app.query_one("#log").scroll_page_up()
+
+    def action_cursor_page_down(self) -> None:
+        self.app.query_one("#log").scroll_page_down()
+
+
+def ground(held: list[tuple[int, int]], new: set[tuple[int, int]], layers: int = 40) -> Text:
+    """The store: a column for each layer of the model, as high as it has experts in memory, and
+    bright where one has just been dug up."""
+    count = Counter(layer for layer, _ in held)
+    bright = {layer for layer, _ in new}
+    top = max(count.values(), default=1)
+    text = Text(no_wrap=True, overflow="ellipsis")
+    for layer in range(layers):
+        height = "▁▂▃▄▅▆▇█"[math.ceil(7 * count[layer] / top)]
+        colour = NOW if layer in bright else ACORN if count[layer] else FREE
+        text.append(height, colour)
+    return text
+
+
+class Talk(Burrow[None]):
+    """A conversation. The model works in a thread of its own, which says in `news` what it has
+    done; the screen looks there a few times a second, so that it does not hold up the model."""
+
+    BINDINGS = [Binding("escape", "stop"), Binding("ctrl+q", "quit", priority=True)]
+    CSS = f"""{Burrow.CSS}
+    #status {{ padding: 0 2; height: 1; color: {SOFT}; }}
+    #log {{ height: 1fr; padding: 0 2; scrollbar-size-vertical: 1; }}
+    #hello {{ layout: horizontal; height: 9; margin: 1 0; }}
+    #acorn {{ width: 19; }}
+    #words {{ width: 1fr; }}
+    .-low #hello {{ height: auto; }}
+    .-low #acorn {{ display: none; }}
+    .you {{ margin: 1 0 1 0; padding: 0 1; border-left: outer {ACORN}; height: auto; }}
+    .note {{ margin: 0 0 1 0; color: {LIGHT}; }}
+    .quiet {{ color: {SOFT}; margin: 0 0 1 0; }}
+    Collapsible, Collapsible:focus-within {{
+        background: {SOIL}; background-tint: {SOIL} 0%; border: none; padding: 0; margin: 0 0 1 0;
+    }}
+    CollapsibleTitle {{ color: {SOFT}; padding: 0; }}
+    CollapsibleTitle:hover, CollapsibleTitle:focus {{ background: {FREE}; color: {INK}; }}
+    Collapsible Contents {{ padding: 0 0 0 2; color: {SOFT}; }}
+    Markdown {{ background: {SOIL}; padding: 0; margin: 0; }}
+    Question, Question:focus {{
+        height: auto; max-height: 8; margin: 0 1; padding: 0 1;
+        border: round {ACORN}; background: {SOIL}; background-tint: {SOIL} 0%;
+    }}
+    #ground {{ height: 1; padding: 0 2; }}
+    #hints {{ height: 1; padding: 0 2; color: {SOFT}; }}
+    """
+
+    def __init__(self, args: Any, make: Callable[[], Any]) -> None:
+        super().__init__()
+        self.args, self.make = args, make
+        self.chat: Any = None
+        self.thread = ThreadPoolExecutor(1)
+        self.news: SimpleQueue[tuple[str, str]] = SimpleQueue()
+        self.failed: BaseException | None = None
+        self.record: list[str] = []  # what stays in the terminal afterwards
+        self.busy = False  # with an answer
+        self.held: set[tuple[int, int]] = set()
+        self.ticks = 0
+        self.drawn = 0.0, 0.0  # when something new was drawn, and what this thread had worked
+
+    def compose(self) -> ComposeResult:
+        yield Static(id="status")
+        with VerticalScroll(id="log", can_focus=False):
+            with Container(id="hello"):
+                yield Static(acorn(), id="acorn")
+                yield Static(id="words")
+        yield Question(
+            placeholder="Ask something, or: /picture FILE question  /think high  /settings  /exit"
+        )
+        yield Static(id="ground")
+        yield Static("⏎ send   ^J new line   esc stop   ↑ last question   ^D quit", id="hints")
+
+    def on_mount(self) -> None:
+        self.log_, self.question = self.query_one("#log"), self.query_one(Question)
+        self.tell(
+            "#words",
+            Text.assemble(
+                ("dotori", f"bold {LIGHT}"),
+                "\n\nA squirrel buries its acorns and digs up those it needs. Here the acorns are "
+                "the 10,240 experts of Qwen4-35B-A3B, buried on the SSD.\n\n",
+                ("The line at the bottom is the store in memory: a column for each of the 40 "
+                 "layers, bright where an expert was just dug up.", SOFT),
+            ),
+        )  # fmt: skip
+        self.log_.anchor()
+        self.question.focus()
+        self.thread.submit(self.open)
+        self.look_at_all()
+        self.set_interval(1 / LOOKS, self.look)
+
+    # In the thread of the model:
+
+    def open(self) -> None:
+        try:
+            self.chat = self.make()
+        except BaseException as error:
+            self.failed = error
+            self.news.put(("failed", ""))
+
+    def work(self, do: Callable[[], Iterable[tuple[str, str]]]) -> None:
+        if not self.chat:
+            return
+        try:
+            for piece in do():
+                self.news.put(piece)
+        except (OSError, ValueError) as error:
+            self.news.put(("note", str(error)))
+        except BaseException as error:
+            self.failed = error
+            self.news.put(("failed", ""))
+        self.news.put(("end", ""))
+
+    def think(self, effort: str) -> Iterator[tuple[str, str]]:
+        if effort:
+            self.chat.think(effort)
+        yield "note", f"Thinking: {self.chat.effort} ({', '.join(settings.THINK)})"
+
+    def adopt(self, new: dict[str, Any]) -> None:
+        if self.chat:
+            vars(self.args).update(new)
+            self.chat.think(new.get("think", self.chat.effort))
+
+    # On the screen:
+
+    def open_settings(self) -> None:
+        screen = Settings(LIVE)
+        before = screen.values
+
+        async def back(_: None) -> None:
+            new = {n: v for n, v in screen.values.items() if v != before[n]}
+            # only what was changed: the rest may have come from flags or /think
+            self.thread.submit(self.adopt, {n: v for n, v in new.items() if n in LIVE})
+            for when, live in ("answer", True), ("start", False):
+                names = [n for n in new if (n in LIVE) == live]
+                if names:
+                    what = ", ".join(
+                        f"{settings.SETTINGS[n].label}: {settings.shown(n, new[n])}" for n in names
+                    )
+                    note = Static(Text(f"From the next {when} on: {what}"), classes="note")
+                    await self.log_.mount(note)
+
+        self.push_screen(screen, back)
+
+    async def on_question_asked(self) -> None:
+        text = self.question.text.strip()
+        if text == "/exit":
+            return self.exit()
+        if text in ("/settings", "/setting"):  # also during an answer, which goes on
+            self.question.sent()
+            return self.open_settings()
+        if not text or self.busy:  # what is written stays there
+            return
+        from dotori.cli import dropped, thinking
+
+        self.question.sent()
+        self.busy, self.said, self.thought, self.kind = True, "", "", ""
+        self.record.append(f"> {text}\n\n")
+        self.wait = Static(classes="quiet")
+        await self.log_.mount(Static(Text(text), classes="you"), self.wait)
+        self.log_.anchor()
+        if (effort := thinking(text)) is not None:
+            self.thread.submit(self.work, lambda: self.think(effort))
+        else:
+            self.thread.submit(self.work, lambda: self.chat.ask(*dropped(text)))
+
+    async def look(self) -> None:
+        self.ticks += 1
+        # The longer an answer, the longer it takes to draw: do it less often then, so that at most
+        # a fifth of the time goes there and not to the model.
+        since, spent = self.drawn
+        if time.monotonic() - since < 5 * (time.thread_time() - spent):
+            return
+        pieces: list[tuple[str, str]] = []
+        while not self.news.empty():
+            kind, text = self.news.get()
+            if pieces and pieces[-1][0] == kind:
+                text = pieces.pop()[1] + text
+            pieces.append((kind, text))
+        for kind, text in pieces:
+            if kind == "failed":
+                return self.exit()
+            if kind == "note":
+                self.record[-1] += f"{text}\n\n"
+                await self.log_.mount(Static(Text(text), classes="note"), before=self.wait)
+            elif kind == "end":
+                await self.end()
+            elif text:
+                await self.add(kind, text)
+        if pieces:
+            self.drawn = time.monotonic(), time.thread_time()
+        if pieces or self.ticks % 4 == 0:
+            self.look_at_all()
+
+    async def add(self, kind: str, text: str) -> None:
+        if kind == "thought":
+            if not self.kind:
+                self.thoughts = Static()
+                self.box = Collapsible(self.thoughts, title="Thinking", collapsed=False)
+                await self.log_.mount(self.box, before=self.wait)
+            self.thought += text
+            self.thoughts.update(Text(self.thought[-2000:].strip()))  # all of it once it is folded
+        else:
+            if self.kind != "said":
+                self.fold()
+                self.answer = Markdown()
+                await self.log_.mount(self.answer, before=self.wait)
+            self.said += text
+            self.record[-1] += text
+            await self.answer.append(text)
+        self.kind = kind
+
+    def fold(self) -> None:
+        if self.thought:
+            self.thoughts.update(Text(self.thought.strip()))
+            self.box.title = f"Thought for {self.chat.thoughts:,} tokens"
+            self.box.collapsed = True
+
+    async def end(self) -> None:
+        self.busy = False
+        if self.kind == "said":
+            self.record[-1] = self.record[-1].rstrip() + "\n\n"
+        if self.kind:
+            c = self.chat
+            self.wait.update(Text(f"{c.count:,} tokens, {c.speed:.1f} a second"))
+        else:
+            await self.wait.remove()
+
+    def look_at_all(self) -> None:
+        """The numbers around the conversation."""
+        from dotori.cli import memory_gb
+
+        if not self.query("#status"):  # it is being closed
+            return
+        c = self.chat
+        think = c.effort if c else self.args.think
+        text = Text.assemble(SMALL, (" dotori", f"bold {INK}"), no_wrap=True, overflow="ellipsis")
+        text.append(f"   think {think} · {c.size if c else 0:,} / {self.args.context:,} tokens")
+        self.tell("#status", text.append(f" · {memory_gb():.1f} GB"))
+
+        held = c.held() if c else []
+        new = set(held) - self.held if self.busy else set()
+        self.held = set(held)
+        text = ground(held, new)
+        text.append(f"  {len(held):,} acorns" if c else "  Opening the model", SOFT)
+        if c and c.count:
+            text.append(f" · {c.dug:.0f} dug up a word", SOFT)
+        self.tell("#ground", text)
+
+        if self.busy and not self.kind:
+            what = "Digging"
+            if c and c.unread:
+                what = f"Reading, {c.unread:,} tokens to go"
+            elif not c:
+                what = "Opening the model"
+            roll = self.ticks // 4 % 4
+            self.wait.update(Text.assemble(f"{what} {'· ' * roll}", SMALL, " ·" * (3 - roll)))
+
+    def action_stop(self) -> None:
+        if self.chat and self.busy:
+            self.chat.stop = True
+
+    def action_help_quit(self) -> None:
+        """Ctrl-C with nothing selected that it could copy."""
+        self.action_stop()
+
+    def talk(self) -> None:
+        """Runs it, and leaves the conversation in the terminal."""
+        self.run()
+        if self.chat:
+            self.chat.stop = True
+        self.thread.submit(lambda: self.chat and self.chat.engine.close())
+        self.thread.shutdown()
+        print("".join(self.record), end="", flush=True)
+        if self.failed:
+            raise self.failed

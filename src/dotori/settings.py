@@ -1,11 +1,9 @@
-"""What can be set, the file that remembers it, and the screen that changes it."""
+"""What can be set, and the file that remembers it. The screen that changes it is in screens.py."""
 
-import curses
 import json
 import os
+import re
 import tempfile
-import textwrap
-from contextlib import suppress
 from dataclasses import dataclass
 from ipaddress import IPv4Address
 from pathlib import Path
@@ -17,79 +15,104 @@ THINK = ("off", "low", "high", "xhigh")
 @dataclass(frozen=True)
 class Setting:
     default: Any  # None: a number that depends on the others, shown as "auto"
+    label: str
     about: str
     choices: tuple[str, ...] = ()
     low: float = 0
     high: float = 0
+    unit: str = ""
 
 
 GROUPS = {
-    "Model": {
-        "model": Setting("", "folder of the model (else: download, 32 GB)"),
+    "Model and memory": {
+        "model": Setting("", "Model folder", "folder of the model (else: download, 32 GB)"),
         "pool_gb": Setting(
             4.5,
+            "Memory for experts",
             "memory for the experts used last, in GB. More is faster; the whole program takes "
             "about 2.7 GB on top, and more for long conversations",
             low=2,
             high=18,
+            unit="GB",
         ),
         "context": Setting(
             64000,
+            "Longest conversation",
             "longest conversation in tokens, with the answer. 1,000 tokens more take about 20 MB "
             "of memory",
             low=256,
             high=10**6,
-        ),
-        "kv_bits": Setting(
-            "8",
-            "how exactly a conversation is remembered. 16 takes 0.6 GB more after 56,000 tokens; "
-            "in a test it did not answer better",
-            ("8", "16"),
+            unit="tokens",
         ),
         "draft": Setting(
             "on",
+            "Guess words ahead",
             "guess up to three words ahead and check them at once: answers come about a third "
             "faster. Takes 0.5 GB of memory, and as much on the disk",
             ("on", "off"),
         ),
         "fast_gpu": Setting(
             "on",
+            "GPU at full speed",
             "keep the GPU at full speed: answers come about a fifth faster and take about twice "
             "the energy. Rests on battery",
             ("on", "off"),
         ),
     },
     "Answers": {
-        "think": Setting("low", "how long to think before an answer", THINK),
-        "max_tokens": Setting(8192, "longest answer in tokens, with thoughts", low=1, high=10**6),
+        "think": Setting("low", "Thinking", "how long to think before an answer", THINK),
+    },
+    "Server": {
+        "host": Setting(
+            "127.0.0.1",
+            "Address",
+            "address to listen on. 127.0.0.1 is this Mac only; any other needs an api_key, and "
+            "the network can read along (no encryption)",
+        ),
+        "port": Setting(8435, "Port", "port to listen on", low=1, high=65535),
+        "api_key": Setting(
+            "", "API key", "clients must send this key; without one, every program here may"
+        ),
+        "web_pictures": Setting(
+            "off",
+            "Pictures from the web",
+            "get the pictures whose web address a request names. Then whoever may use the server "
+            "decides which public addresses this Mac visits",
+            ("off", "on"),
+        ),
+    },
+    "Advanced": {
+        "max_tokens": Setting(
+            8192,
+            "Longest answer",
+            "longest answer in tokens, with thoughts",
+            low=1,
+            high=10**6,
+            unit="tokens",
+        ),
         "temperature": Setting(
             None,
+            "Temperature",
             "0 always takes the likeliest word, more is freer. auto: as Qwen recommends, 1.0, or "
             "0.7 without thinking",
             high=2,
         ),
         "top_p": Setting(
             None,
+            "Top p",
             "choose only among the likeliest words that add up to this. auto: as Qwen recommends, "
             "0.95, or 0.8 without thinking",
             low=0.01,
             high=1,
         ),
-        "top_k": Setting(20, "choose only among this many words; 0: no limit", high=1000),
-    },
-    "Server": {
-        "host": Setting(
-            "127.0.0.1",
-            "address to listen on. 127.0.0.1 is this Mac only; any other needs an api_key, and "
-            "the network can read along (no encryption)",
-        ),
-        "port": Setting(8435, "port to listen on", low=1, high=65535),
-        "api_key": Setting("", "clients must send this key; without one, every program here may"),
-        "web_pictures": Setting(
-            "off",
-            "get the pictures whose web address a request names. Then whoever may use the server "
-            "decides which public addresses this Mac visits",
-            ("off", "on"),
+        "top_k": Setting(20, "Top k", "choose only among this many words; 0: no limit", high=1000),
+        "kv_bits": Setting(
+            "8",
+            "Exactness of memory",
+            "how exactly a conversation is remembered. 16 takes 0.6 GB more after 56,000 tokens; "
+            "in a test it did not answer better",
+            ("8", "16"),
+            unit="bits",
         ),
     },
 }
@@ -107,6 +130,8 @@ def check(name: str, value: Any) -> Any:
         return text
     if isinstance(s.default, str):
         if name == "model" and text:
+            if not Path(text).expanduser().exists():  # as a terminal writes a folder dropped there
+                text = re.sub(r"\\(.)", r"\1", text.strip("'\""))
             text = str(Path(text).expanduser().absolute())
             if not Path(text, "experts.bin").is_file():
                 raise ValueError("must be a folder with the model (experts.bin)")
@@ -144,6 +169,15 @@ def memory(values: dict[str, Any]) -> tuple[float, float]:
     pool, draft = values["pool_gb"], values["draft"] == "on"
     token = 22e-6 if values["kv_bits"] == "8" else 33e-6
     return pool + 2 + 0.7 * draft, pool + 2.6 + 0.5 * draft + token * values["context"]
+
+
+def ram_gb() -> float:
+    return os.sysconf("SC_PAGE_SIZE") * os.sysconf("SC_PHYS_PAGES") / 2**30
+
+
+def tight(values: dict[str, Any]) -> bool:
+    """Whether so little memory would be left for macOS and other programs that all gets slow."""
+    return memory(values)[1] > ram_gb() * 10 / 16
 
 
 def path() -> Path:
@@ -193,146 +227,8 @@ def shown(name: str, value: Any) -> str:
         return "auto"
     if value == "":
         return {"model": "download", "api_key": "none"}[name]
-    return "set (hidden)" if name == "api_key" else str(value)
-
-
-class Screen:
-    """The settings screen without the terminal: keys go in, lines come out."""
-
-    def __init__(self) -> None:
-        self.values, wrong = load()
-        self.names, self.at = list(SETTINGS), 0
-        self.typed: str | None = None  # what is being typed as the new value
-        self.note = f"The file {'; '.join(wrong)}. The next change replaces it." if wrong else ""
-
-    def change(self, value: Any) -> bool:
-        name = self.names[self.at]
-        try:
-            new = self.values | {name: check(name, value)}
-            save(new)
-        except ValueError as error:
-            self.note = f"{name} {error}"
-            return False
-        except OSError as error:
-            self.note = f"Not saved: {error}"
-            return False
-        self.values, self.note = new, "Saved. It counts from the next start on."
-        return True
-
-    def press(self, key: str) -> bool:
-        """Takes one key: a character, or up, down, left, right, enter, back, esc.
-        False: the user is done."""
-        name = self.names[self.at]
-        s, value = SETTINGS[name], self.values[name]
-        if self.typed is not None:
-            if key == "esc":
-                self.typed, self.note = None, ""
-            elif key == "enter":
-                if self.change(self.typed):
-                    self.typed = None
-            elif key == "back":
-                self.typed = self.typed[:-1]
-            elif key == "\x15":  # Ctrl-U
-                self.typed = ""
-            elif len(key) == 1 and key.isprintable():
-                self.typed += key
-            return True
-        self.note = ""
-        if key in ("q", "esc"):
-            return False
-        if key in ("up", "down"):
-            self.at = (self.at + (1 if key == "down" else -1)) % len(self.names)
-        elif key == "d":
-            self.change(s.default)
-        elif s.choices and key in ("enter", " ", "left", "right"):
-            step = -1 if key == "left" else 1
-            self.change(s.choices[(s.choices.index(value) + step) % len(s.choices)])
-        elif key == "enter":
-            self.typed = "" if name == "api_key" or value is None else str(value)
-        return True
-
-    def lines(self, width: int, height: int) -> list[tuple[str, int]]:
-        """The text of each line and how it looks."""
-        rows: list[tuple[str, int]] = []
-        for group, settings in GROUPS.items():
-            rows += [("", 0), (f"  {group}", curses.A_BOLD)]
-            for name, s in settings.items():
-                here, value = name == self.names[self.at], self.values[name]
-                if here:
-                    row = len(rows)
-                text = f"{shown(name, value):24} default: {shown(name, s.default)}"
-                if here and self.typed is not None:
-                    text = ("•" * len(self.typed) if name == "api_key" else self.typed) + "▏"
-                    text = text[-max(1, width - 20) :]
-                mark = "*" if value != s.default else " "
-                rows.append((f"  {mark} {name:13} {text}", curses.A_REVERSE if here else 0))
-
-        s = SETTINGS[self.names[self.at]]
-        about = f"{self.names[self.at]}: {s.about}."
-        if s.choices:
-            keys = "↑↓ choose   ←→ change   d default   q quit"
-            about += f" One of: {', '.join(s.choices)}."
-        elif self.typed is None:
-            keys = "↑↓ choose   ⏎ change   d default   q quit"
-        else:
-            keys = "⏎ save   esc leave as it was   ctrl-u clear"
-        if s.high:
-            about += f" From {s.low} to {s.high}."
-        home = str(path()).replace(str(Path.home()), "~")
-        values = self.values
-        with suppress(ValueError):  # already while a number is typed
-            if self.typed is not None:
-                name = self.names[self.at]
-                values = values | {name: check(name, self.typed)}
-        short, most = memory(values)
-        ram = os.sysconf("SC_PAGE_SIZE") * os.sysconf("SC_PHYS_PAGES") / 2**30
-        need = f"Memory: about {short:.1f} GB for a short question, up to {most:.1f} GB for a "
-        need += f"conversation of {values['context']:,} tokens. This Mac has {ram:.0f} GB."
-        if tight := most > ram * 10 / 16:
-            need += " That is too much beside macOS and other programs: it can get very slow."
-        end = [("", 0)]
-        end += [(t, curses.A_BOLD * tight) for t in textwrap.wrap(need, max(20, width - 3))]
-        end += [("", 0), *((t, 0) for t in textwrap.wrap(about, max(20, width - 3)))]
-        end += [(t, curses.A_BOLD) for t in textwrap.wrap(self.note, max(20, width - 3))]
-        end += [("", 0), (keys, curses.A_DIM)]
-        room = max(1, height - 1 - len(end))  # a low window shows the part around the cursor
-        first = max(0, min(row - room // 2, len(rows) - room))
-        end = [(f"  {text}", look) for text, look in end]
-        return [(f"  dotori settings   {home}", 0), *rows[first : first + room], *end]
-
-
-KEYS: dict[int | str, str] = {
-    curses.KEY_UP: "up",
-    curses.KEY_DOWN: "down",
-    curses.KEY_LEFT: "left",
-    curses.KEY_RIGHT: "right",
-    curses.KEY_ENTER: "enter",
-    "\n": "enter",
-    "\r": "enter",
-    curses.KEY_BACKSPACE: "back",
-    "\x7f": "back",
-    "\b": "back",
-    "\x1b": "esc",
-}
-
-
-def show() -> None:
-    """Opens the screen in this terminal until the user leaves it."""
-
-    def run(window: Any) -> None:
-        curses.curs_set(0)
-        screen, going = Screen(), True
-        while going:
-            window.erase()
-            height, width = window.getmaxyx()
-            for y, (text, look) in enumerate(screen.lines(width, height)[:height]):
-                with suppress(curses.error):  # wide letters may not fit in the last line
-                    window.addnstr(y, 0, text, width - 1, look)
-            key = window.get_wch()
-            going = screen.press(KEYS.get(key, key if isinstance(key, str) else ""))
-
-    curses.set_escdelay(25)  # else Esc takes a second
-    try:
-        curses.wrapper(run)
-    except KeyboardInterrupt:
-        pass
+    if name == "api_key":
+        return "set (hidden)"
+    if unit := SETTINGS[name].unit:
+        return f"{value if isinstance(value, str) else f'{value:,}'} {unit}"
+    return str(value)
