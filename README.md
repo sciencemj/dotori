@@ -96,9 +96,9 @@ for chunk in client.chat.completions.create(model="qwen4-35b-a3b", messages=ques
   Korean answers with such a word from 9 of 21 to 1 of 19, and with thinking from 6 of 8 to 1 of 10. When you write Chinese or Japanese yourself, it is off.
   Bits of English slip in as often as before: in about a third of the Korean answers.
 - **One answer at a time.** Up to 8 more requests wait. A program that closes its connection stops its answer.
-- **Long conversations stay quick.** What was read of the last ones is kept, so only what is new is read. A prompt may have
-  up to 56,000 tokens (`max_prompt`), which takes 8.8 GB of memory in all; an answer is cut at `max_tokens` of the
-  settings, even if a request asks for more.
+- **Long conversations stay quick.** What was read of the last ones is kept, so only what is new is read. A conversation may
+  have up to 64,000 tokens with the answer, which takes about 9 GB of memory in all; [`context`](#settings) changes that. An
+  answer is also cut at `max_tokens` of the settings, even if a request asks for more.
 - **Only this Mac can reach it,** and web pages cannot. For other machines set `host` and an `api_key`; the connection is
   not encrypted.
 
@@ -107,6 +107,15 @@ for chunk in client.chat.completions.create(model="qwen4-35b-a3b", messages=ques
 `dotori settings` opens a screen where the arrow keys and Enter change the model folder, memory, thinking, sampling
 and the server. It remembers them in `~/.config/dotori/settings.json`, which only you can read. A flag such as
 `--think high` or `--port 9000` goes before the file, for one run; `dotori --help` lists them all.
+
+How long a conversation may get is up to you: set `context`, in tokens. The screen shows how much memory your settings
+will take, already while you type, and warns when that is too much for your Mac:
+
+| `context` | 8,000 | 16,000 | 32,000 | 64,000 (default) | 80,000 | 128,000 |
+|---|---|---|---|---|---|---|
+| most memory | 7.8 GB | 8.0 GB | 8.3 GB | 9.0 GB | 9.4 GB | 10.4 GB |
+
+With `draft` off it is 0.5 GB less, and `pool_gb` counts one to one.
 
 `serve` and `settings` are commands only as a single word: to ask the model about one, add a word or a question mark.
 
@@ -138,7 +147,8 @@ without them:
 | a picture of 1,000 x 700 (first word after 3.6 s) | 21 tokens/s | 7.3 GB |
 | server, 13,900 tokens, the largest picture and then a second question | 21 tokens/s | 8.1 GB |
 | server, a conversation of 48,000 tokens with the largest picture (read in 2 min 5 s) | 19 tokens/s | 8.3 GB |
-| the same at the limit of 56,000 tokens | 19 tokens/s | 8.8 GB |
+| the same at 56,000 tokens | 19 tokens/s | 8.8 GB |
+| the same at the limit of 64,000 tokens | – | 8.9 GB |
 
 The prompts of 2,600 and 16,000 tokens were measured while the screen kept the GPU busy, which costs about a sixth of
 the speed, and the first four speeds with MLX 0.32.5. All else is from MLX 0.33.0, the rows with 48,000 tokens or more
@@ -146,7 +156,7 @@ with other programs open.
 
 The pool of experts always has the same size. What grows with the length of the text is the rest, and only slowly:
 
-![Four bars on a scale of 16 GB, the memory of the Mac. Most memory used: short questions 7.2 GB, after a prompt of 2,600 tokens 7.7 GB, after a prompt of 16,000 tokens 7.9 GB, server at its limit of 56,000 tokens 8.8 GB. In each, 4.5 GB are the pool of experts.](https://raw.githubusercontent.com/sciencemj/dotori/main/assets/situations.en.svg)
+![Four bars on a scale of 16 GB, the memory of the Mac. Most memory used: short questions 7.2 GB, after a prompt of 2,600 tokens 7.7 GB, after a prompt of 16,000 tokens 7.9 GB, server at its limit of 64,000 tokens 8.9 GB. In each, 4.5 GB are the pool of experts.](https://raw.githubusercontent.com/sciencemj/dotori/main/assets/situations.en.svg)
 
 To measure your own Mac, clone this repository and run:
 
@@ -211,7 +221,8 @@ It also remembers a conversation in 8 bits instead of 16 (`kv_bits`), which save
 
 - Videos.
 - More than one answer at a time.
-- Prompts above 56,000 tokens were not tried with 8 bits. Memory grows with the length.
+- Conversations above 128,000 tokens were not tried. That long, with `pool_gb` 4, it took 9.8 GB, and a Mac with 16 GB
+  where other programs were busy had to swap: reading slowed down from 380 to 70 tokens/s.
 
 ## Thanks
 

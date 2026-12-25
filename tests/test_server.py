@@ -324,8 +324,8 @@ def test_stop_texts_and_the_longest_answer(client: Client):
         ({"tools": [{"type": "custom"}]}, "tools"),
         ({"tools": [TOOL], "tool_choice": {"type": "function"}}, "tool_choice"),
         ({"tool_choice": "required"}, "tool_choice"),
-        ({"messages": [{"role": "user", "content": "long " * 12000}]}, "messages"),
-        ({"messages": [{"role": "user", "content": "long " * 400000}]}, "messages"),
+        ({"messages": [{"role": "user", "content": "long " * 20000}]}, "messages"),
+        ({"messages": [{"role": "user", "content": "long " * 600000}]}, "messages"),
     ],
 )
 def test_what_cannot_work_is_refused(client: Client, body: dict[str, Any], param: str):
@@ -523,7 +523,7 @@ def test_pictures_from_the_web(client: Client, monkeypatch: pytest.MonkeyPatch):
     assert "404" in client.ask([a], status=400)["error"]["message"]
 
 
-@pytest.mark.parametrize("client", [{"max_prompt": 256}], indirect=True)
+@pytest.mark.parametrize("client", [{"context": 256}], indirect=True)
 def test_pictures_that_cannot_be_read_are_refused(client: Client):
     def refused(part: Any, role: str = "user") -> str:
         answer = client.send({"messages": [{"role": role, "content": [part]}]})
@@ -551,8 +551,8 @@ def test_pictures_that_cannot_be_read_are_refused(client: Client):
     assert "no vision.safetensors" in refused(picture())
 
 
-@pytest.mark.parametrize("client", [{"max_prompt": 300}], indirect=True)
-def test_all_that_is_kept_is_no_longer_than_the_longest_prompt(client: Client):
+@pytest.mark.parametrize("client", [{"context": 300}], indirect=True)
+def test_all_that_is_kept_is_no_longer_than_the_longest_conversation(client: Client):
     for letter in "abc":
         client.engine.says("</think>ok")
         client.ask(letter * 150)
@@ -618,3 +618,16 @@ def test_it_does_not_start_open_to_the_network_or_on_a_taken_port(client: Client
         module.serve(args(host="0.0.0.0"))
     with pytest.raises(SystemExit, match="Cannot listen"):
         module.serve(args(port=client.server.server_address[1]))
+
+
+def test_the_answer_ends_where_the_context_does(client: Client):
+    client.engine.says("</think>abcdef")
+    prompt = client.ask()["usage"]["prompt_tokens"]
+    client.server.brain.args.context = prompt + 4
+    client.engine.says("</think>abcdef")
+    answer = client.ask()
+    assert answer["choices"][0]["finish_reason"] == "length"
+    assert answer["choices"][0]["message"]["content"] == "abc"  # the fourth is the mark
+    client.server.brain.args.context = prompt
+    error = client.ask(status=400)["error"]
+    assert error["code"] == "context_length_exceeded" and f"{prompt} tokens" in error["message"]

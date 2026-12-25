@@ -234,7 +234,7 @@ def situations(ko: bool) -> None:
         (7.2, "짧은 질문" if ko else "short questions"),
         (7.7, "2,600토큰 입력 뒤" if ko else "after a prompt of 2,600 tokens"),
         (7.9, "16,000토큰 입력 뒤" if ko else "after a prompt of 16,000 tokens"),
-        (8.8, "서버, 한도 56,000토큰" if ko else "server, at its limit of 56,000"),
+        (8.9, "서버, 한도 64,000토큰" if ko else "server, at its limit of 64,000"),
     ]
     x, one, parts = 316, 27, []
     for i, (gb, name) in enumerate(rows):

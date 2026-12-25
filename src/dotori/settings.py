@@ -33,10 +33,10 @@ GROUPS = {
             low=2,
             high=18,
         ),
-        "max_prompt": Setting(
-            56000,
-            "longest prompt in tokens, with all of the conversation. With the default the whole "
-            "program takes up to 8.8 GB; 1,000 tokens more take about 20 MB",
+        "context": Setting(
+            64000,
+            "longest conversation in tokens, with the answer. 1,000 tokens more take about 20 MB "
+            "of memory",
             low=256,
             high=10**6,
         ),
@@ -133,6 +133,15 @@ def sampling(values: Any, thinking: bool) -> tuple[float, float]:
     advice = (1.0, 0.95) if thinking else (0.7, 0.8)  # of Qwen's model card
     given = (values.temperature, values.top_p)
     return tuple(a if g is None else g for g, a in zip(given, advice, strict=True))
+
+
+def memory(values: dict[str, Any]) -> tuple[float, float]:
+    """About how many GB the whole program takes: for a short question, and at most, when a
+    conversation is as long as `context`. Fits what was measured from 4,000 to 128,000 tokens,
+    with answers in between, to about 0.1 GB; read in one go they took up to 0.4 GB less."""
+    pool, draft = values["pool_gb"], values["draft"] == "on"
+    token = 22e-6 if values["kv_bits"] == "8" else 33e-6
+    return pool + 2 + 0.7 * draft, pool + 2.6 + 0.5 * draft + token * values["context"]
 
 
 def path() -> Path:
@@ -268,7 +277,20 @@ class Screen:
         if s.high:
             about += f" From {s.low} to {s.high}."
         home = str(path()).replace(str(Path.home()), "~")
-        end = [("", 0), *((t, 0) for t in textwrap.wrap(about, max(20, width - 3)))]
+        values = self.values
+        with suppress(ValueError):  # already while a number is typed
+            if self.typed is not None:
+                name = self.names[self.at]
+                values = values | {name: check(name, self.typed)}
+        short, most = memory(values)
+        ram = os.sysconf("SC_PAGE_SIZE") * os.sysconf("SC_PHYS_PAGES") / 2**30
+        need = f"Memory: about {short:.1f} GB for a short question, up to {most:.1f} GB for a "
+        need += f"conversation of {values['context']:,} tokens. This Mac has {ram:.0f} GB."
+        if tight := most > ram * 10 / 16:
+            need += " That is too much beside macOS and other programs: it can get very slow."
+        end = [("", 0)]
+        end += [(t, curses.A_BOLD * tight) for t in textwrap.wrap(need, max(20, width - 3))]
+        end += [("", 0), *((t, 0) for t in textwrap.wrap(about, max(20, width - 3)))]
         end += [(t, curses.A_BOLD) for t in textwrap.wrap(self.note, max(20, width - 3))]
         end += [("", 0), (keys, curses.A_DIM)]
         room = max(1, height - 1 - len(end))  # a low window shows the part around the cursor
