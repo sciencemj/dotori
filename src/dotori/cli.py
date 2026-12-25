@@ -105,6 +105,11 @@ class Chat:
         self.messages.append({"role": "user", "content": question})
         try:
             so_far, whole = self.tokens(ask=False), self.tokens(ask=True)
+            if len(whole) > (most := self.args.max_prompt):
+                raise ValueError(
+                    f"With this the conversation has {len(whole)} tokens; up to {most} are "
+                    "allowed (max_prompt in the settings). Ask something shorter, or start anew."
+                )
         except ValueError:
             self.messages.pop()
             raise

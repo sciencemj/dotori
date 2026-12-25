@@ -320,7 +320,7 @@ def test_stop_texts_and_the_longest_answer(client: Client):
         ({"tools": [{"type": "custom"}]}, "tools"),
         ({"tools": [TOOL], "tool_choice": {"type": "function"}}, "tool_choice"),
         ({"tool_choice": "required"}, "tool_choice"),
-        ({"messages": [{"role": "user", "content": "long " * 4000}]}, "messages"),
+        ({"messages": [{"role": "user", "content": "long " * 12000}]}, "messages"),
         ({"messages": [{"role": "user", "content": "long " * 400000}]}, "messages"),
     ],
 )
@@ -410,6 +410,7 @@ def test_requests_wait_their_turn_and_too_many_are_refused(
     for thread in threads:
         thread.join()
     assert len(got) == 2 and client.engine.most == 1
+    until(lambda: client.server.room._value)  # an answer arrives just before its place is free
     client.engine.says("</think>ok")
     assert client.ask()["choices"][0]["message"]["content"] == "ok"
 

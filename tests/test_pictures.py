@@ -211,7 +211,7 @@ def test_the_terminal_goes_on_after_a_picture(
     file = tmp_path / "a photo.png"
     file.write_bytes(photo(320, 256))
     chat = Chat.__new__(Chat)
-    chat.args, chat.folder, chat.engine = SimpleNamespace(model=""), tmp_path, seeing
+    chat.args, chat.folder, chat.engine = SimpleNamespace(model="", max_prompt=89), tmp_path, seeing
     chat.tokenizer, chat.rule, chat.effort, chat.limit = Tokenizer(), None, "off", 2
     chat.pick, chat.messages, chat.read, chat.state = None, [], [], seeing.state()
     chat.rule = lambda tokens, logits: logits
@@ -222,7 +222,13 @@ def test_the_terminal_goes_on_after_a_picture(
     assert chat.state.n == 86 and chat.messages[-1]["content"] == "aaa"
     with pytest.raises(ValueError, match="can be read"):
         chat.ask([str(tmp_path / "config.json")], "What is it?")
-    assert len(chat.messages) == 4
+    chat.args.max_prompt = 90  # the next question makes 91
+    with pytest.raises(ValueError, match="has 91 tokens; up to 90"):
+        chat.ask([], "And then?")
+    assert len(chat.messages) == 4 and chat.state.n == 86
+    chat.args.max_prompt = 91
+    chat.ask([], "And then?")
+    assert len(chat.messages) == 6
 
 
 # The same with mlx-vlm
