@@ -38,9 +38,9 @@ dotori settings                   # 설정 화면
 uvx "dotori[pictures]" --picture receipt.jpg "제일 비싼 게 뭐야?"
 ```
 
-대화 중에는 `/picture receipt.jpg 제일 비싼 게 뭐야?`로 씁니다. 파일을 터미널에 끌어다 놓으면 이름이 들어갑니다. 첫 사진 때
-0.9GB를 더 받습니다. JPEG, PNG, WebP, GIF(첫 장면만)를 읽고 HEIC는 읽지 못합니다. 사진 한 장은 2,048토큰까지라, 약
-1,440 x 1,440픽셀보다 크면 줄여서 봅니다.
+대화 중에는 `/picture receipt.jpg 제일 비싼 게 뭐야?`로 씁니다. 파일을 터미널에 끌어다 놓으면 이름이 들어가고, 파일 대신
+인터넷 주소(`https://...`)를 적어도 됩니다. 첫 사진 때 0.9GB를 더 받습니다. JPEG, PNG, WebP, HEIC(아이폰 사진), GIF(첫
+장면만)를 읽습니다. 사진 한 장은 2,048토큰까지라, 약 1,440 x 1,440픽셀보다 크면 줄여서 봅니다.
 
 파이썬에서 쓰는 방법은 [영어 문서](README.md#from-python)에 있습니다.
 
@@ -67,7 +67,9 @@ for chunk in client.chat.completions.create(model="qwen4-35b-a3b", messages=ques
   `top_p`, `max_tokens`, `reasoning_effort`(`none`, `low`, `high`, `xhigh`. `minimal`은 `low`, `medium`은 `high`, `max`는
   `xhigh`로 봅니다)를 받습니다. 모델의 생각은 답과 섞지 않고 `reasoning_content`에 따로 보냅니다.
 - **사진:** `dotori[pictures]`로 설치하면 사용자의 `image_url`을 받습니다. 파일 자체를 담아 보내야
-  하고(`data:image/jpeg;base64,...`) 요청 하나는 16MB까지입니다. 서버는 웹에서 아무것도 가져오지 않으므로 다른 주소는 거절합니다.
+  하고(`data:image/jpeg;base64,...`) 요청 하나는 16MB까지입니다. 인터넷 주소는 `web_pictures`를 `on`으로 바꿔야 받습니다.
+  켜면 이 Mac이 어느 주소에 접속할지를 서버를 쓰는 쪽이 정하게 됩니다. 집이나 회사 안쪽 주소에는 접속하지 않고, 요청
+  하나의 사진은 모두 합쳐 32MB, 60초까지입니다.
 - **거절하는 것:** 동영상, 소리, 1보다 큰 `n`, `response_format`(JSON 모드), 페널티, `logprobs`.
 - **단어를 고르는 방식:** Qwen이 권하는 값을 씁니다. 생각할 때는 temperature 1.0, `top_p` 0.95, 생각하지 않을 때는 0.7과
   0.8입니다. 요청이나 설정에 값을 적으면 그 값이 먼저입니다.

@@ -39,8 +39,9 @@ uvx "dotori[pictures]" --picture receipt.jpg "What was the most expensive?"
 ```
 
 In a conversation write `/picture receipt.jpg What was the most expensive?`; a file can be dropped on the terminal for
-its name. The first picture downloads 0.9 GB more. JPEG, PNG, WebP and GIF work (of a GIF the first image), not HEIC. A
-picture takes up to 2,048 tokens: larger ones than about 1,440 x 1,440 pixels are made smaller first.
+its name, and a web address (`https://...`) works in its place. The first picture downloads 0.9 GB more. JPEG, PNG, WebP,
+HEIC (photos of an iPhone) and GIF work, of a GIF the first image. A picture takes up to 2,048 tokens: larger ones than
+about 1,440 x 1,440 pixels are made smaller first.
 
 ### From Python
 
@@ -84,8 +85,9 @@ for chunk in client.chat.completions.create(model="qwen4-35b-a3b", messages=ques
   `temperature`, `top_p`, `max_tokens` and `reasoning_effort` (`none`, `low`, `high`, `xhigh`; `minimal` counts as `low`,
   `medium` as `high`, `max` as `xhigh`). The model's thoughts come apart from the answer, in `reasoning_content`.
 - **Pictures,** with `dotori[pictures]`: as `image_url` parts of the user that hold the file itself
-  (`data:image/jpeg;base64,...`), in requests of up to 16 MB. The server gets nothing from the web, so other addresses
-  are refused.
+  (`data:image/jpeg;base64,...`), in requests of up to 16 MB. Web addresses are refused unless you set `web_pictures` to
+  `on`: then whoever may use the server decides which addresses this Mac visits. It never visits those of your own
+  network, and the pictures of a request may have 32 MB and take 60 seconds together.
 - **What it refuses:** videos, sound, `n` above 1, `response_format` (JSON mode), penalties and `logprobs`.
 - **How it chooses words:** as Qwen recommends, with temperature 1.0 and `top_p` 0.95, or 0.7 and 0.8 when it does not
   think. What a request or your settings say goes first.
