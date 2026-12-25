@@ -289,6 +289,7 @@ def test_mlx_vlm_says_the_same_about_pictures(seeing: Engine, tmp_path: Path):
     other.load_weights(list(weights.items()), strict=False)
     other.language_model.set_dtype(mx.float32)  # what sees stays in 16 bits, as in the engine
 
+    seeing.model.kv_bits = 16  # as there
     ids = prompt()
     numbers = mx.array([seeing.numbers(ids)])
     shown = list(dict.fromkeys(t.picture for t in ids if isinstance(t, Spot)))

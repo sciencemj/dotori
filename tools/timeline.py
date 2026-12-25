@@ -1,12 +1,13 @@
 """Where does the time of a word go? Puts two timelines on one clock: when the GPU worked for this process
 (gpu_spans.m), and what the engine's own thread was doing. Every moment then has exactly one cause, so the parts add up
-to the whole.   run.sh timeline.py [words] [guess]   writes out/timeline.json"""
+to the whole. The small work that only keeps the GPU at full speed (`Keeper`) does not count: then the GPU is idle.   run.sh timeline.py [words] [guess]   writes out/timeline.json"""
 
 import ctypes
 import json
 import os
 import subprocess
 import sys
+import threading
 from collections import Counter, defaultdict
 from pathlib import Path
 from time import perf_counter as now
@@ -28,8 +29,12 @@ gpu.all.restype = ctypes.POINTER(ctypes.c_double)
 assert gpu.start()
 
 
+small = set()  # threads whose work does not count
+
+
 def spans(first: int) -> np.ndarray:
-    return np.ctypeslib.as_array(gpu.all(), (gpu.taken(), 3))[first:].copy()
+    all_ = np.ctypeslib.as_array(gpu.all(), (gpu.taken(), 4))[first:]
+    return all_[~np.isin(all_[:, 3], list(small)), :3]
 
 
 did, reads, asked, own = [], [], {}, []  # (what, from, to) of the engine's thread; the SSD's reads; when each was asked for; each layer's experts
@@ -37,6 +42,8 @@ did, reads, asked, own = [], [], {}, []  # (what, from, to) of the engine's thre
 
 def timed(what, f):
     def g(*a, **k):
+        if threading.current_thread() is not threading.main_thread():  # Keeper's
+            return f(*a, **k)
         t = now()
         try:
             return f(*a, **k)
@@ -78,6 +85,8 @@ E.np = Seen(np, array=lambda a, *k: timed(kinds[a.dtype], np.array)(a, *k) if is
 
 def watch(e: E.Engine) -> None:
     pool, add = e.pool, e.pool.reader.add
+    if e.keeper:
+        small.add(e.keeper.thread.native_id)
 
     def ask(views, offset, priority=0):
         asked[offset] = (now(), priority)
@@ -213,6 +222,8 @@ if __name__ == "__main__":
         mx.synchronize()
         out[name] = r = analyse(t0, t1, n, spans(max(0, first - 4)), marks) | {"mhz": mhz, "words": n}
         print(f"\n{name}: {1e3 / r['ms']:.1f} words/s, {r['ms']:.1f} ms a word, {r['buffers']:.0f} GPU buffers, GPU at {mhz:.0f} MHz")
+        idle = {k: v for k, v in r["table"].items() if k.startswith("GPU idle")}
+        print(f"   GPU idle: {100 * sum(idle.values()) / r['ms']:.1f}% of the time, most of it while: {max(idle, key=idle.get).split(' | ')[1]}")
         for k, v in sorted(r["table"].items(), key=lambda x: -x[1]):
             if v > 0.05:
                 print(f"   {k:45s} {v:6.2f} ms {100 * v / r['ms']:5.1f}%")

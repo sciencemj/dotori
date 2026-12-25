@@ -97,7 +97,7 @@ for chunk in client.chat.completions.create(model="qwen4-35b-a3b", messages=ques
   Bits of English slip in as often as before: in about a third of the Korean answers.
 - **One answer at a time.** Up to 8 more requests wait. A program that closes its connection stops its answer.
 - **Long conversations stay quick.** What was read of the last ones is kept, so only what is new is read. A prompt may have
-  up to 56,000 tokens (`max_prompt`), which keeps all within 10 GB of memory; an answer is cut at `max_tokens` of the
+  up to 56,000 tokens (`max_prompt`), which takes 8.3 GB of memory in all; an answer is cut at `max_tokens` of the
   settings, even if a request asks for more.
 - **Only this Mac can reach it,** and web pages cannot. For other machines set `host` and an `api_key`; the connection is
   not encrypted.
@@ -122,8 +122,8 @@ Measured on one Mac: M5, 16 GB, on power, MLX 0.32.5. Other chips and slower SSD
 | server, 12,000 tokens and then a second question | 18 tokens/s | 7.7 GB |
 | a picture of 1,000 x 700 (first word after 3.6 s) | 21 tokens/s | 6.7 GB |
 | server, 13,900 tokens, the largest picture and then a second question | 21 tokens/s | 7.7 GB |
-| after a prompt of 48,000 tokens (read in 2 min 27 s) | 13 tokens/s | 8.9 GB |
-| server at its limit of 56,000 tokens, with the largest picture and a second question | 17 tokens/s | 9.5 GB |
+| server, a conversation of 48,000 tokens with the largest picture (read in 2 min 5 s) | 19 tokens/s | 8.1 GB |
+| the same at the limit of 56,000 tokens | 19 tokens/s | 8.3 GB |
 
 The prompts of 2,600 and 16,000 tokens were measured while the screen kept the GPU busy, which costs about a sixth of
 the speed. The rows with pictures and with 48,000 tokens or more are from MLX 0.33.0, the latter with other programs
@@ -131,7 +131,7 @@ open.
 
 The pool of experts always has the same size. What grows with the length of the text is the rest, and only slowly:
 
-![Four bars on a scale of 16 GB, the memory of the Mac. Most memory used: short questions 6.5 GB, after a prompt of 2,600 tokens 7.2 GB, after a prompt of 16,000 tokens 7.6 GB, server at its limit of 56,000 tokens 9.5 GB. In each, 4.5 GB are the pool of experts.](https://raw.githubusercontent.com/sciencemj/dotori/main/assets/situations.en.svg)
+![Four bars on a scale of 16 GB, the memory of the Mac. Most memory used: short questions 6.5 GB, after a prompt of 2,600 tokens 7.2 GB, after a prompt of 16,000 tokens 7.6 GB, server at its limit of 56,000 tokens 8.3 GB. In each, 4.5 GB are the pool of experts.](https://raw.githubusercontent.com/sciencemj/dotori/main/assets/situations.en.svg)
 
 To measure your own Mac, clone this repository and run:
 
@@ -184,13 +184,15 @@ The SSD is only read, never written to.
 
 The answers are those of the 4-bit model: with the same order of operations, all 108 checked steps were equal to Apple's
 mlx-lm to the last bit. The engine normally joins some multiplications to be faster, which changes the rounding a little.
+It also remembers a conversation in 8 bits instead of 16 (`kv_bits`), which saves 0.6 GB at the limit. In a test with
+16,000 tokens that changed the answers no more than the rounding does.
 
 ## What it cannot do yet
 
 - Drafting several words at once (MTP). The weights for it are in the model repository already.
 - Videos.
 - More than one answer at a time.
-- Prompts above 56,000 tokens, on a Mac with 16 GB: at 80,000 it took 10.5 GB and wrote only 1 token/s.
+- Prompts above 56,000 tokens were not tried with 8 bits. Memory grows with the length.
 
 ## Thanks
 

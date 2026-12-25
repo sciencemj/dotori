@@ -66,7 +66,7 @@
 <text x="808" y="163" fill="#fbf1e3" font-size="15" text-anchor="end" font-weight="600">7.6GB</text>
 <text x="32" y="201" fill="#fbf1e3" font-size="15">서버, 한도 56,000토큰</text>
 <path fill="#43362e" d="M316 184h432v24h-432z"/>
-<path fill="#a5917f" d="M316 184h256.5v24h-256.5z"/>
+<path fill="#a5917f" d="M316 184h224.1v24h-224.1z"/>
 <path fill="#cf8233" d="M316 184h121.5v24h-121.5z"/>
 <path fill="#241c17" d="M341 184h2v24h-2z"/>
 <path fill="#241c17" d="M368 184h2v24h-2z"/>
@@ -84,7 +84,7 @@
 <path fill="#241c17" d="M692 184h2v24h-2z"/>
 <path fill="#241c17" d="M719 184h2v24h-2z"/>
 <path fill="#241c17" d="M746 184h2v24h-2z"/>
-<text x="808" y="201" fill="#fbf1e3" font-size="15" text-anchor="end" font-weight="600">9.5GB</text>
+<text x="808" y="201" fill="#fbf1e3" font-size="15" text-anchor="end" font-weight="600">8.3GB</text>
 <path fill="#cf8233" d="M32 235h12v12h-12z"/><text x="52" y="246" fill="#c9b8a6" font-size="14">전문가 풀, 4.5GB</text>
 <path fill="#a5917f" d="M232 235h12v12h-12z"/><text x="252" y="246" fill="#c9b8a6" font-size="14">나머지</text>
 <path fill="#43362e" d="M382 235h12v12h-12z"/><text x="402" y="246" fill="#c9b8a6" font-size="14">macOS와 다른 프로그램의 몫</text>

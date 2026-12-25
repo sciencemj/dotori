@@ -35,10 +35,16 @@ GROUPS = {
         ),
         "max_prompt": Setting(
             56000,
-            "longest prompt in tokens, with all of the conversation. The default keeps the whole "
-            "program within 10 GB; 1,000 tokens more or less change that by about 42 MB",
+            "longest prompt in tokens, with all of the conversation. With the default the whole "
+            "program takes up to 8.3 GB; 1,000 tokens more take about 20 MB",
             low=256,
             high=10**6,
+        ),
+        "kv_bits": Setting(
+            "8",
+            "how exactly a conversation is remembered. 16 takes 0.6 GB more after 56,000 tokens; "
+            "in a test it did not answer better",
+            ("8", "16"),
         ),
         "fast_gpu": Setting(
             "on",

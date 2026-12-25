@@ -746,7 +746,9 @@ def serve(args: Any) -> None:
     folder = model_folder(args)
     print("Opening the model ...", flush=True)
     server.brain = Brain(
-        lambda: Engine(folder, args.pool_gb, fast_gpu=args.fast_gpu == "on"),
+        lambda: Engine(
+            folder, args.pool_gb, fast_gpu=args.fast_gpu == "on", kv_bits=int(args.kv_bits)
+        ),
         load_tokenizer(folder),
         args,
         lambda: get_sight(args, folder),
