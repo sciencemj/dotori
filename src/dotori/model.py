@@ -89,6 +89,9 @@ def grow(buffer: Any, used: int, new: mx.array) -> mx.array:
     return buffer
 
 
+GROW = (0, 1, 3)  # of what `recall` remembers: what only ever gets longer
+
+
 class State:
     """What the model remembers of one text. It cannot go back: the memories cannot be undone."""
 
@@ -110,19 +113,24 @@ class State:
         and the number of blocks stay) and is written over later."""
         lent = copy.copy(self)
         lent.layers = {i: [*s] for i, s in self.layers.items()}
-        shared = [(s, lent.layers[i]) for i, s in self.layers.items() if len(s) == 5]
-        for mine, _ in shared:
-            mine[:4] = [None] * 4  # MLX writes in place only what has a single owner
+        shared = [
+            (s, lent.layers[i], k) for i, s in self.layers.items() if len(s) == 5 for k in GROW
+        ]
+        for mine, _, k in shared:
+            mine[k] = None  # MLX writes in place only what has a single owner
         try:
             yield lent
         finally:
-            for mine, theirs in shared:
-                mine[:4], theirs[:4] = theirs[:4], [None] * 4
+            for mine, theirs, k in shared:
+                mine[k], theirs[k] = theirs[k], None
 
 
 class Qwen4:
-    def __init__(self, config: dict[str, Any], weights: dict[str, mx.array]):
-        c = config["text_config"]
+    CUT = 512  # questions that choose their blocks at once
+
+    def __init__(self, config: dict[str, Any], weights: dict[str, mx.array], kv_bits: int = 16):
+        """`kv_bits`: how exactly keys and values are remembered. 16 is how they are made."""
+        c, self.kv_bits = config["text_config"], kv_bits
         if (c["linear_key_head_dim"], c["linear_conv_kernel_dim"], c["output_gate_type"]) != (
             128,
             4,
@@ -407,20 +415,26 @@ class Qwen4:
     ) -> mx.array:
         """Attention over what was read before. Beyond `budget` tokens each question reads only the
         512 blocks of 4 tokens whose keys fit it best, and its own block.
-        s: keys, values, block-choosing keys, one key a block, blocks."""
+        s: keys, values, block-choosing keys of the tokens that are in no block yet, one key a
+        block, blocks."""
         S, r = q.shape[2], self.block
-        s[0], s[1], s[2] = grow(s[0], n, k), grow(s[1], n, v), grow(s[2], n, ik)
+        s[0], s[1] = self.keep(s[0], n, k), self.keep(s[1], n, v)
+        s[2] = grow(s[2], n - s[4] * r, ik)
         n += S
         scale = self.hd**-0.5
         if n <= self.budget:
             return mx.fast.scaled_dot_product_attention(
-                q, s[0][:, :, :n], s[1][:, :, :n], scale=scale, mask="causal" if S > 1 else None
+                q,
+                self.kept(s[0], slice(n)),
+                self.kept(s[1], slice(n)),
+                scale=scale,
+                mask="causal" if S > 1 else None,
             )
         blocks = n // r
-        if blocks > s[4]:
+        if new := blocks - s[4]:
             mean = (
-                s[2][:, s[4] * r : blocks * r]
-                .reshape(1, blocks - s[4], r, -1)
+                s[2][:, : new * r]
+                .reshape(1, new, r, -1)
                 .astype(mx.float32)
                 .mean(axis=2)
                 .astype(ik.dtype)
@@ -430,30 +444,59 @@ class Qwen4:
                 key = self.turn(key, s[4], scale=float(r))
             else:  # a block is where its first token is
                 key = self.turn(key[:, None], mx.array(places[:, s[4] * r : blocks * r : r]))[:, 0]
+            s[2] = mx.contiguous(s[2][:, new * r : n - s[4] * r]) if n % r else None
             s[3], s[4] = grow(s[3], s[4], key), blocks
-        score = mx.maximum(
-            iq.astype(mx.float32) @ s[3][:, None, :blocks].astype(mx.float32).swapaxes(-1, -2), 0
-        ).sum(axis=1)
-        past = (
-            n - S + 1 + mx.arange(S)[:, None]
-        ) // r  # blocks that end before or at each question
-        score = mx.where(mx.arange(blocks) < past, score, -mx.inf)
-        best = mx.argpartition(-score, self.budget // r - 1, axis=-1)[..., : self.budget // r]
-        fits = mx.take_along_axis(score, best, axis=-1) > -mx.inf
-        read = mx.concatenate([mx.where(fits, best, blocks + 1), past[None]], axis=-1)
-        read = (read[..., None] * r + mx.arange(r)).reshape(1, S, -1)
-        fits = read <= mx.arange(n - S, n)[:, None]
+        keys = s[3][:, None, :blocks].astype(mx.float32).swapaxes(-1, -2)
+
+        def choose(iq: mx.array, first: int) -> tuple[mx.array, mx.array]:
+            """What the questions from the token `first` on read, and whether it is there."""
+            at = mx.arange(first, first + iq.shape[2])[:, None]
+            score = mx.maximum(iq.astype(mx.float32) @ keys, 0).sum(axis=1)
+            past = (at + 1) // r  # blocks that end before or at each question
+            score = mx.where(mx.arange(blocks) < past, score, -mx.inf)
+            best = mx.argpartition(-score, self.budget // r - 1, axis=-1)[..., : self.budget // r]
+            fits = mx.take_along_axis(score, best, axis=-1) > -mx.inf
+            read = mx.concatenate([mx.where(fits, best, blocks + 1), past[None]], axis=-1)
+            read = (read[..., None] * r + mx.arange(r)).reshape(1, iq.shape[2], -1)
+            return read, read <= at
+
         if S == 1:
+            read, fits = choose(iq, n - 1)
             rows = mx.minimum(read[0, 0], n - 1)
             return mx.fast.scaled_dot_product_attention(
-                q, s[0][:, :, rows], s[1][:, :, rows], scale=scale, mask=fits[:, None]
+                q, self.kept(s[0], rows), self.kept(s[1], rows), scale=scale, mask=fits[:, None]
             )
-        mask = mx.put_along_axis(
-            mx.zeros((1, S, n + 1), mx.bool_), mx.where(fits, read, n), mx.array(True), axis=-1
-        )
-        return mx.fast.scaled_dot_product_attention(
-            q, s[0][:, :, :n], s[1][:, :, :n], scale=scale, mask=mask[:, None, :, :n]
-        )
+        k, v = self.kept(s[0], slice(n)), self.kept(s[1], slice(n))
+        out: list[mx.array] = []
+        # Not all questions at once: that takes 0.25 GB more after 56,000 tokens. The last piece
+        # gets the rest: MLX rounds differently for less than 512.
+        for a in range(0, max(S - self.CUT, 0) + 1, self.CUT):
+            b = a + self.CUT if a + 2 * self.CUT <= S else S
+            read, fits = choose(iq[:, :, a:b], n - S + a)
+            mask = mx.put_along_axis(
+                mx.zeros((1, b - a, n + 1), mx.bool_),
+                mx.where(fits, read, n),
+                mx.array(True),
+                axis=-1,
+            )
+            out.append(
+                mx.fast.scaled_dot_product_attention(
+                    q[:, :, a:b], k, v, scale=scale, mask=mask[:, None, :, :n]
+                )
+            )
+        return mx.concatenate(out, axis=2)
+
+    def keep(self, held: list[mx.array] | None, n: int, new: mx.array) -> list[mx.array]:
+        """Keys or values with the `new` ones behind the `n` before."""
+        parts = [new] if self.kv_bits == 16 else mx.quantize(new, group_size=64, bits=self.kv_bits)
+        return [grow(h, n, p) for h, p in zip(held or [None] * len(parts), parts, strict=True)]
+
+    def kept(self, held: list[mx.array], rows: Any) -> mx.array:
+        """Some rows of them, to calculate with."""
+        parts = [h[:, :, rows] for h in held]
+        if self.kv_bits == 16:
+            return parts[0]
+        return mx.dequantize(*parts, group_size=64, bits=self.kv_bits)
 
     def words(
         self, W: list[Any], c: list[mx.array], table: mx.array, tail: mx.array

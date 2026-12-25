@@ -44,7 +44,7 @@ def steps(engine: Engine, ids: list[int], tokens: list[int] | None):
         yield p
 
 
-engine, sha = Engine(MODEL), lambda p: hashlib.sha256(p.tobytes()).hexdigest()
+engine, sha = Engine(MODEL, kv_bits=16), lambda p: hashlib.sha256(p.tobytes()).hexdigest()
 if sys.argv[1:] == ["write"]:
     out = []
     for name, ids in cases().items():

@@ -40,6 +40,12 @@ GROUPS = {
             low=256,
             high=10**6,
         ),
+        "kv_bits": Setting(
+            "8",
+            "how exactly a conversation is remembered. 16 takes 0.6 GB more after 56,000 tokens; "
+            "in a test it did not answer better",
+            ("8", "16"),
+        ),
         "fast_gpu": Setting(
             "on",
             "keep the GPU at full speed: answers come about a fifth faster and take about twice "

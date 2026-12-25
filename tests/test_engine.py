@@ -138,13 +138,16 @@ def tiny(folder: Path) -> None:
                     f.write(np.array(part.view(mx.uint8)).tobytes())
 
 
-@pytest.fixture
-def engine(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[qwen4_engine.Engine]:
+@pytest.fixture(params=[8, 16])
+def engine(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, request: pytest.FixtureRequest
+) -> Iterator[qwen4_engine.Engine]:
     tiny(tmp_path)
     monkeypatch.setattr(qwen4_engine, "AHEAD", 128)
+    monkeypatch.setattr(qwen4_engine.Qwen4, "CUT", 40)
     expert = 3 * (HIDDEN * D // 2 + 4 * HIDDEN * D // 64)
     # Of 128 experts 70 fit, so they come and go.
-    made = qwen4_engine.Engine(tmp_path, pool_gb=70 * expert / 1e9, step=150)
+    made = qwen4_engine.Engine(tmp_path, pool_gb=70 * expert / 1e9, step=150, kv_bits=request.param)
     for table in (made.embed, made.words):
         # float32 from here on: no rounding for a mistake to hide behind
         def start(rows: Any, begin: Callable[[Any], Any] = table.start) -> Callable[[], Any]:
@@ -223,22 +226,59 @@ def test_after_an_answer_a_text_goes_on_as_if_there_had_been_none(
     assert (a == b).all()
 
 
+def remembered(state: Any) -> int:
+    """Bytes of the keys and values."""
+    return sum(a.nbytes for s in state.layers.values() if len(s) == 5 for x in s[:2] for a in x)
+
+
+def test_choosing_blocks_in_pieces_does_not_change_a_bit(tmp_path: Path):
+    tiny(tmp_path)
+    engine = qwen4_engine.Engine(tmp_path, pool_gb=0.001, kv_bits=16)
+    text = np.random.default_rng(4).integers(1, 256, 3700).tolist()
+
+    def say() -> Any:
+        state = engine.state()
+        for piece in (text[:2048], text[2048:3641], text[3641:-1]):  # the second: 512, 512, 569
+            engine.read(piece, state, answer=False)
+        return np.array(engine.read(text[-1:], state).astype(mx.float32))
+
+    pieces = say()
+    engine.model.CUT = 1 << 20
+    assert (pieces == say()).all()
+    engine.close()
+
+
+def test_in_8_bits_a_text_takes_about_half_the_memory(engine: qwen4_engine.Engine):
+    text = np.random.default_rng(5).integers(1, 256, 1024).tolist()
+    said: list[Any] = []
+    bytes_: list[int] = []
+    for engine.model.kv_bits in (16, 8):
+        state = engine.state()
+        for i in range(0, 1023, 150):
+            engine.read(text[i : min(i + 150, 1023)], state, answer=False)
+        said.append(np.array(engine.read(text[-1:], state).astype(mx.float32)).ravel())
+        bytes_.append(remembered(state))
+    assert bytes_[1] < 0.6 * bytes_[0]
+    assert 0.999 < np.corrcoef(*said)[0, 1] < 1
+
+
 def test_an_answer_needs_no_second_copy_of_a_long_text(engine: qwen4_engine.Engine):
     engine.ends = set()
     text = np.random.default_rng(3).integers(1, 256, 6140).tolist()
     state = engine.state()
     for i in range(0, 6140, 150):
         engine.read(text[i : i + 150], state, answer=False)
-    held = sum(a.nbytes for s in state.layers.values() if len(s) == 5 for a in s[:4])
+    held = remembered(state)
+    copied = sum(a.nbytes for s in state.layers.values() if len(s) == 2 for a in s)
     for _ in range(2):  # there is room up to 6144; the second answer finds that of the first
         before = mx.get_active_memory()
         with state.lend() as lent:
             assert len(list(engine.stream(text[:1], lent, count=9))) == 9
-            assert mx.get_active_memory() - before < held / 5
+            assert mx.get_active_memory() - before < copied + held / 5
         del lent
     copy = deepcopy(state)  # what this would notice
     assert len(list(engine.stream(text[:1], copy, count=9))) == 9
-    assert mx.get_active_memory() - before > held / 2
+    assert mx.get_active_memory() - before > copied + held / 2
 
 
 def test_a_closed_engine_gives_its_threads_and_its_memory_back(tmp_path: Path):

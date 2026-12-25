@@ -346,9 +346,16 @@ class Keeper:
 
 class Engine:
     def __init__(
-        self, folder: Path | str, pool_gb: float = 4.5, step: int = 2048, fast_gpu: bool = True
+        self,
+        folder: Path | str,
+        pool_gb: float = 4.5,
+        step: int = 2048,
+        fast_gpu: bool = True,
+        kv_bits: int = 8,
     ):
-        """`fast_gpu`: more speed for more power, see `Keeper`."""
+        """`fast_gpu`: more speed for more power, see `Keeper`.
+        `kv_bits`: how exactly attention remembers a text, 8 or 16. 16 takes 1.8 times the memory
+        and says to the last bit what mlx-lm says."""
         folder = Path(folder)
         files: Files = {}
         weights: dict[str, mx.array] = {}
@@ -367,7 +374,7 @@ class Engine:
         c = config["text_config"]
         # by default MLX keeps every buffer it ever used
         self.cache_limit = mx.set_cache_limit(int(256e6))
-        self.model = m = Qwen4(config, weights)
+        self.model = m = Qwen4(config, weights, kv_bits)
         # what the part that sees needs; it is only in memory while it looks at a picture
         self.sight = (folder / "vision.safetensors", config.get("vision_config"))
         self.picture_id = config.get("image_token_id")

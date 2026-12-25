@@ -55,7 +55,9 @@ class Chat:
         from dotori.lm import no_stray_chinese
 
         self.args, self.folder = args, (folder := model_folder(args))
-        self.engine = Engine(folder, args.pool_gb, fast_gpu=args.fast_gpu == "on")
+        self.engine = Engine(
+            folder, args.pool_gb, fast_gpu=args.fast_gpu == "on", kv_bits=int(args.kv_bits)
+        )
         self.tokenizer = load_tokenizer(folder)
         self.rule = no_stray_chinese(self.tokenizer.get_vocab())
         self.effort, self.limit = args.think, args.max_tokens
