@@ -23,7 +23,7 @@ import queue
 import subprocess
 import threading
 from collections import Counter, OrderedDict
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import nullcontext
 from pathlib import Path
@@ -412,26 +412,31 @@ class Engine:
         state: State | None = None,
         count: int = 1 << 20,
         pick: Callable[[mx.array], mx.array] | None = None,
+        processors: Sequence[Callable[[mx.array, mx.array], mx.array]] = (),
     ) -> Iterator[int]:
         """The words after `ids`, one token at a time, up to `count` or the model's end mark (which
         is not given). `state` holds what was said before `ids`; give the same one again to go on.
         `pick` chooses a token from the log-probabilities (1, words), such as mlx_lm's make_sampler;
-        without it the likeliest one is taken."""
+        without it the likeliest one is taken. `processors` change the logits (1, words) before
+        that, given the tokens from `ids` on, such as mlx_lm's make_logits_processors."""
         state = state or self.state()
         with self.keeper or nullcontext():
             for i in range(0, len(ids) - 1, self.step):
                 self.read(ids[i : min(i + self.step, len(ids) - 1)], state, answer=False)
-            token = ids[-1]
+            token, seen = ids[-1], list(ids)
             for _ in range(count):
                 out = self.read([token], state)
                 assert out is not None
                 out = out[:, -1]
+                for process in processors:
+                    out = process(mx.array(seen), out)
                 if pick:
                     token = int(pick(out - mx.logsumexp(out, axis=-1, keepdims=True)))
                 else:
                     token = int(mx.argmax(out))
                 if token in self.ends:
                     return
+                seen.append(token)
                 yield token
 
     def read(self, tokens: list[int], state: State, answer: bool = True) -> mx.array | None:

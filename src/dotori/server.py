@@ -20,7 +20,7 @@ from ipaddress import ip_address
 from typing import Any
 from urllib.parse import urlsplit
 
-from dotori.settings import THINK
+from dotori.settings import THINK, sampling
 
 MODEL = "qwen4-35b-a3b"
 LARGEST = 16 << 20  # bytes of a request
@@ -241,6 +241,7 @@ class Job:
     thinking: bool
     force: list[int]  # what to say right after the thoughts
     split: Split
+    processors: list[Any]
     out: queue.SimpleQueue[int | Exception | None] = field(default_factory=queue.SimpleQueue)
     gone: threading.Event = field(default_factory=threading.Event)  # nobody waits for it any more
     known: int = 0  # tokens of the prompt that had been read before
@@ -252,10 +253,13 @@ class Brain:
     thread also makes one answer after the other."""
 
     def __init__(self, engine: Callable[[], Any], tokenizer: Any, args: Any):
+        from dotori.lm import no_stray_chinese
+
         self.thread = ThreadPoolExecutor(1)
         self.engine = self.thread.submit(engine).result()
         self.tokenizer, self.args = tokenizer, args
         self.tokenizer_lock = threading.Lock()  # it is not made for several threads
+        self.rule = no_stray_chinese(tokenizer.get_vocab())
         self.kept: dict[tuple[int, ...], Any] = {}  # tokens: the state after them, last used last
         self.closing = False
 
@@ -267,6 +271,8 @@ class Brain:
     def job(self, body: Any) -> Job:
         """What to do for a request, or a Refusal."""
         from mlx_lm.sample_utils import make_sampler
+
+        from dotori.lm import asked_in_chinese
 
         args, tokenizer = self.args, self.tokenizer
         if not isinstance(body, dict):
@@ -293,8 +299,9 @@ class Brain:
         limits = [
             number(body, n, 1 << 30, 1, 1 << 30) for n in ("max_tokens", "max_completion_tokens")
         ]
-        temperature = number(body, "temperature", args.temperature, 0, 2)
-        top_p = number(body, "top_p", args.top_p, 0, 1)
+        temperature, top_p = sampling(args, thinking=effort != "off")
+        temperature = number(body, "temperature", temperature, 0, 2)
+        top_p = number(body, "top_p", top_p, 0, 1)
         with self.tokenizer_lock:
             text = tokenizer.apply_chat_template(
                 messages,
@@ -327,6 +334,7 @@ class Brain:
             Split(
                 tokenizer, effort != "off", tools, stop, body.get("parallel_tool_calls") is False
             ),
+            [] if asked_in_chinese(messages) else [self.rule],
         )
 
     def start(self, job: Job) -> None:
@@ -386,7 +394,7 @@ class Brain:
             count -= len(force)
             ids, force = ids + force, []
         while count > 0 and not self.left(job):
-            for token in self.engine.stream(ids, state, count, job.pick):
+            for token in self.engine.stream(ids, state, count, job.pick, job.processors):
                 yield token
                 count -= 1
                 if self.left(job):

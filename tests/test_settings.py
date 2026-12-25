@@ -67,6 +67,7 @@ def test_wrong_values_are_refused(name: str, value: object):
 def test_values_are_read_as_what_they_are(tmp_path: Path):
     assert settings.check("port", " 9000 ") == 9000
     assert settings.check("temperature", "0") == 0
+    assert settings.check("temperature", "auto") is settings.check("temperature", "") is None
     assert settings.check("host", "localhost") == "127.0.0.1"
     assert settings.check("model", "") == ""
     (tmp_path / "experts.bin").touch()
@@ -119,6 +120,12 @@ def test_the_screen_changes_checks_and_saves(file: Path):
     assert screen.values["port"] == 9999 and screen.typed is None
     press(screen, "enter", "1", "esc")
     assert screen.values["port"] == 9999
+
+    go_to(screen, "temperature")
+    press(screen, "enter", *"0.5", "enter")
+    assert screen.values["temperature"] == 0.5
+    press(screen, "enter", "\x15", "enter")
+    assert screen.values["temperature"] is None and "auto" in str(screen.lines(80, 40))
     assert not screen.press("q")
 
 

@@ -60,6 +60,7 @@ class Tokenizer:
     tool_call_start, tool_call_end = "<tool_call>", "</tool_call>"
     tool_parser = staticmethod(qwen3_coder.parse_tool_call)
     detokenizer = property(lambda self: Text())
+    get_vocab = staticmethod(lambda: {"ä¸Ń": 1})
 
     def __init__(self, marks: bool = True):
         self.marks = marks
@@ -88,6 +89,7 @@ class Engine:
     def __init__(self) -> None:
         self.reply: list[int] = []
         self.asked: list[list[int]] = []  # what `stream` was given
+        self.processors: list[Any] = []
         self.read_tokens, self.pause, self.running, self.most = 0, 0.0, 0, 0
         self.closed = False
 
@@ -101,8 +103,11 @@ class Engine:
         state.n += len(tokens)
         self.read_tokens += len(tokens)
 
-    def stream(self, ids: list[int], state: Any, count: int, pick: Any) -> Iterator[int]:
+    def stream(
+        self, ids: list[int], state: Any, count: int, pick: Any, processors: list[Any]
+    ) -> Iterator[int]:
         self.asked.append(ids)
+        self.processors = processors
         self.running += 1
         self.most = max(self.most, self.running)
         try:
@@ -468,6 +473,32 @@ def test_all_that_is_kept_is_no_longer_than_the_longest_prompt(client: Client):
         client.ask(letter * 150)
         assert sum(len(k) for k in client.server.brain.kept) <= 300
     assert len(client.server.brain.kept) == 1
+
+
+def test_words_are_chosen_as_qwen_recommends_unless_told_otherwise(
+    client: Client, monkeypatch: pytest.MonkeyPatch
+):
+    chosen: list[tuple[float, float]] = []
+
+    def sampler(temperature: float, top_p: float, top_k: int) -> None:
+        chosen.append((temperature, top_p))
+
+    monkeypatch.setattr("mlx_lm.sample_utils.make_sampler", sampler)
+    client.ask(reasoning_effort="high")
+    client.ask(reasoning_effort="none")
+    client.ask(reasoning_effort="none", temperature=0.2)
+    client.server.brain.args.top_p = 0.5  # of the settings
+    client.ask(reasoning_effort="none")
+    assert chosen == [(1.0, 0.95), (0.7, 0.8), (0.2, 0.8), (0.7, 0.5)]
+
+
+def test_chinese_is_held_back_unless_the_user_writes_it(client: Client):
+    for content, count in (("날씨를 중국어로", 1), ("溫故知新의 뜻은?", 0), ("ありがとう", 0)):
+        client.ask(content)
+        assert len(client.engine.processors) == count
+    parts = [{"type": "text", "text": "天气"}]
+    client.ask(parts)
+    assert client.engine.processors == []
 
 
 def test_the_real_engine_goes_on_from_a_copy(tmp_path: Path):

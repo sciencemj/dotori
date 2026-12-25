@@ -16,7 +16,7 @@ THINK = ("off", "low", "high", "xhigh")
 
 @dataclass(frozen=True)
 class Setting:
-    default: Any
+    default: Any  # None: a number that depends on the others, shown as "auto"
     about: str
     choices: tuple[str, ...] = ()
     low: float = 0
@@ -43,9 +43,18 @@ GROUPS = {
     "Answers": {
         "think": Setting("low", "how long to think before an answer", THINK),
         "max_tokens": Setting(8192, "longest answer in tokens, with thoughts", low=1, high=10**6),
-        "temperature": Setting(1.0, "0 always takes the likeliest word, more is freer", high=2),
+        "temperature": Setting(
+            None,
+            "0 always takes the likeliest word, more is freer. auto: as Qwen recommends, 1.0, or "
+            "0.7 without thinking",
+            high=2,
+        ),
         "top_p": Setting(
-            0.95, "choose only among the likeliest words that add up to this", low=0.01, high=1
+            None,
+            "choose only among the likeliest words that add up to this. auto: as Qwen recommends, "
+            "0.95, or 0.8 without thinking",
+            low=0.01,
+            high=1,
         ),
         "top_k": Setting(20, "choose only among this many words; 0: no limit", high=1000),
     },
@@ -89,14 +98,23 @@ def check(name: str, value: Any) -> Any:
         if name == "api_key" and not all("!" <= c <= "~" for c in text):
             raise ValueError("must be letters, digits and signs without spaces")
         return text
+    if s.default is None and text in ("", "None", "auto"):
+        return None
     try:
-        number = type(s.default)(text)
+        number = float(text) if s.default is None else type(s.default)(text)
     except ValueError:
         number = float("nan")
     if not s.low <= number <= s.high:
         kind = "whole number" if isinstance(s.default, int) else "number"
         raise ValueError(f"must be a {kind} from {s.low} to {s.high}")
     return number
+
+
+def sampling(values: Any, thinking: bool) -> tuple[float, float]:
+    """The temperature and top_p to use."""
+    advice = (1.0, 0.95) if thinking else (0.7, 0.8)  # of Qwen's model card
+    given = (values.temperature, values.top_p)
+    return tuple(a if g is None else g for g, a in zip(given, advice, strict=True))
 
 
 def path() -> Path:
@@ -142,6 +160,8 @@ def save(values: dict[str, Any]) -> None:
 
 
 def shown(name: str, value: Any) -> str:
+    if value is None:
+        return "auto"
     if value == "":
         return {"model": "download", "api_key": "none"}[name]
     return "set (hidden)" if name == "api_key" else str(value)
@@ -199,7 +219,7 @@ class Screen:
             step = -1 if key == "left" else 1
             self.change(s.choices[(s.choices.index(value) + step) % len(s.choices)])
         elif key == "enter":
-            self.typed = "" if name == "api_key" else str(value)
+            self.typed = "" if name == "api_key" or value is None else str(value)
         return True
 
     def lines(self, width: int, height: int) -> list[tuple[str, int]]:

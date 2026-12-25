@@ -173,6 +173,17 @@ def test_reading_at_once_or_one_by_one_and_guessing_or_not_say_the_same(
     engine.guess = False
     assert list(engine.stream(text, count=20)) == words
 
+    seen: list[list[int]] = []
+
+    def not_the_first(tokens: mx.array, logits: mx.array) -> mx.array:
+        seen.append(tokens.tolist())
+        logits[:, words[0]] = -mx.inf
+        return logits
+
+    others = list(engine.stream(text, count=3, processors=[not_the_first]))
+    assert words[0] not in others
+    assert seen == [text, text + others[:1], text + others[:2]]
+
     monkeypatch.setattr(qwen4_engine, "plugged_in", lambda: False)
     assert list(engine.stream(text, count=20)) == words
     assert engine.keeper and not engine.keeper.on.is_set()

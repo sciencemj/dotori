@@ -38,12 +38,16 @@ class Chat:
         from mlx_lm.utils import load_tokenizer
 
         from dotori.engine import Engine
+        from dotori.lm import no_stray_chinese
 
         folder = model_folder(args)
         self.engine = Engine(folder, args.pool_gb, fast_gpu=args.fast_gpu == "on")
         self.tokenizer = load_tokenizer(folder)
+        self.rule = no_stray_chinese(self.tokenizer.get_vocab())
         self.effort, self.limit = args.think, args.max_tokens
-        self.pick = make_sampler(args.temperature, args.top_p, top_k=args.top_k)
+        self.pick = make_sampler(
+            *settings.sampling(args, thinking=args.think != "off"), top_k=args.top_k
+        )
         self.messages: list[dict[str, str]] = []
         self.read: list[int] = []  # what `state` has read: the talk up to the last question
         self.state = self.engine.state()
@@ -57,6 +61,8 @@ class Chat:
         )
 
     def answer(self, question: str) -> None:
+        from dotori.lm import asked_in_chinese
+
         self.messages.append({"role": "user", "content": question})
         so_far, whole = self.tokens(ask=False), self.tokens(ask=True)
         if so_far[: len(self.read)] != self.read:
@@ -74,7 +80,11 @@ class Chat:
         print(GREY if thinking else "", end="", flush=True)
         try:
             words = self.engine.stream(
-                whole[len(so_far) :], copy.deepcopy(self.state), self.limit, self.pick
+                whole[len(so_far) :],
+                copy.deepcopy(self.state),
+                self.limit,
+                self.pick,
+                [] if asked_in_chinese(self.messages) else [self.rule],
             )
             for token in words:
                 count += 1
