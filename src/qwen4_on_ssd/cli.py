@@ -21,11 +21,11 @@ def download() -> Path:
     return Path(snapshot_download(REPO, ignore_patterns=["vision.safetensors", "mtp.safetensors"]))
 
 
-def peak_gb() -> float:
-    """The most memory this process ever took, as Activity Monitor counts it."""
+def memory_gb() -> float:
+    """What this process takes now, as Activity Monitor counts it."""
     raw = (c_uint64 * 64)()
     CDLL(None).proc_pid_rusage(os.getpid(), 4, raw)
-    return raw[30] / 1e9
+    return raw[9] / 1e9
 
 
 class Chat:
@@ -90,7 +90,7 @@ class Chat:
         took = time.perf_counter() - start
         speed = f"{(count - 1) / took:.1f} tokens/s" if count > 1 else ""
         print(f"{text.last_segment}{PLAIN}\n{GREY}[{count} tokens, {speed}, ", end="")
-        print(f"at most {peak_gb():.1f} GB of memory]{PLAIN}\n", flush=True)
+        print(f"{memory_gb():.1f} GB of memory]{PLAIN}\n", flush=True)
         self.messages.append({"role": "assistant", "content": said.strip()})
 
 
