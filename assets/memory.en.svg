@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 840 278" width="840" height="278" xml:lang="en" font-family="system-ui,-apple-system,'Segoe UI','Apple SD Gothic Neo','Malgun Gothic','Noto Sans CJK KR','Noto Sans KR',sans-serif">
 <path fill="#241c17" d="M8 0H832V4H836V8H840V270H836V274H832V278H8V274H4V270H0V8H4V4H8z"/>
-<text x="32" y="42" fill="#fbf1e3" font-size="19" font-weight="600">A model of 31 GB in about 6.5 GB of memory</text>
+<text x="32" y="42" fill="#fbf1e3" font-size="19" font-weight="600">A model of 31 GB in about 7.2 GB of memory</text>
 <text x="32" y="84" fill="#fbf1e3" font-size="15">On the SSD: the whole model</text>
 <path fill="#43362e" d="M32 96h775v24h-775z"/>
 <path fill="#a5917f" d="M32 96h775v24h-775z"/>
@@ -39,7 +39,7 @@
 <text x="808" y="84" fill="#fbf1e3" font-size="15" text-anchor="end" font-weight="600">31 GB</text>
 <text x="32" y="158" fill="#fbf1e3" font-size="15">In memory: what it takes to answer a short question, on a Mac with 16 GB</text>
 <path fill="#43362e" d="M32 170h400v24h-400z"/>
-<path fill="#a5917f" d="M32 170h162.5v24h-162.5z"/>
+<path fill="#a5917f" d="M32 170h180v24h-180z"/>
 <path fill="#cf8233" d="M32 170h112.5v24h-112.5z"/>
 <path fill="#241c17" d="M55 170h2v24h-2z"/>
 <path fill="#241c17" d="M80 170h2v24h-2z"/>
@@ -57,7 +57,7 @@
 <path fill="#241c17" d="M380 170h2v24h-2z"/>
 <path fill="#241c17" d="M405 170h2v24h-2z"/>
 <path fill="#241c17" d="M430 170h2v24h-2z"/>
-<text x="444" y="188" fill="#fbf1e3" font-size="15" font-weight="600">6.5 GB</text>
+<text x="444" y="188" fill="#fbf1e3" font-size="15" font-weight="600">7.2 GB</text>
 <path fill="#cf8233" d="M32 217h12v12h-12z"/><text x="52" y="228" fill="#c9b8a6" font-size="14">experts: all 10,240 on the SSD (18 GB), the 2,543 used last in memory (4.5 GB)</text>
 <path fill="#a5917f" d="M32 243h12v12h-12z"/><text x="52" y="254" fill="#c9b8a6" font-size="14">everything else</text>
 <path fill="#43362e" d="M182 243h12v12h-12z"/><text x="202" y="254" fill="#c9b8a6" font-size="14">left for macOS and other programs</text>

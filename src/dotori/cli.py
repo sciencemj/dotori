@@ -164,7 +164,7 @@ def arguments(given: list[str] | None = None) -> Any:
     values, wrong = settings.load()
     parser = argparse.ArgumentParser(
         prog="dotori",
-        description="Qwen4-35B-A3B on a Mac in about 6.5 GB of memory.",
+        description="Qwen4-35B-A3B on a Mac in about 7.2 GB of memory.",
         epilog="The flags count for one run; `dotori settings` changes them for good.",
     )
     parser.add_argument(

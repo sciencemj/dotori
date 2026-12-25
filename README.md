@@ -5,24 +5,24 @@
 *Dotori* (도토리) is Korean for acorn. A squirrel buries its acorns and digs up only the ones it needs; this engine does
 that with the experts of a large model. **D**isk-**O**ffloaded **T**ransformer, **O**n-demand **R**outed **I**nference.
 
-Run **Qwen4-35B-A3B** on an Apple Silicon Mac in **about 6.5 GB of memory**, at 20 to 25 tokens a second.
+Run **Qwen4-35B-A3B** on an Apple Silicon Mac in **about 7.2 GB of memory**, at 20 to 28 tokens a second.
 
 [한국어](https://github.com/sciencemj/dotori/blob/main/README.ko.md) · [Model on Hugging Face](https://huggingface.co/sciencemj/Qwen4-35B-A3B-4bit-on-ssd)
 
 In 4 bits the model is 31 GB, too big for the memory of most Macs. But for each token it uses only 8 of the 256
 experts in every layer. This engine leaves the experts on the SSD and keeps only those used last in memory.
 
-![Two bars, one block for each GB. On the SSD: the whole model, 31 GB, of which 18 GB are its 10,240 experts. In memory, for a short question: 6.5 of the Mac's 16 GB, of which 4.5 GB are the 2,543 experts used last.](https://raw.githubusercontent.com/sciencemj/dotori/main/assets/memory.en.svg)
+![Two bars, one block for each GB. On the SSD: the whole model, 31 GB, of which 18 GB are its 10,240 experts. In memory, for a short question: 7.2 of the Mac's 16 GB, of which 4.5 GB are the 2,543 experts used last.](https://raw.githubusercontent.com/sciencemj/dotori/main/assets/memory.en.svg)
 
 ## Try it
 
-You need a Mac with Apple Silicon, 16 GB of memory, 32 GB of free disk space and [uv](https://docs.astral.sh/uv/).
+You need a Mac with Apple Silicon, 16 GB of memory, 33 GB of free disk space and [uv](https://docs.astral.sh/uv/).
 
 ```bash
 uvx dotori
 ```
 
-The first start downloads the model (31 GB, into `~/.cache/huggingface`). After that it is ready in a few seconds.
+The first start downloads the model (32 GB, into `~/.cache/huggingface`). After that it is ready in a few seconds.
 
 ```bash
 dotori "Why is the sky blue?"     # one question
@@ -97,7 +97,7 @@ for chunk in client.chat.completions.create(model="qwen4-35b-a3b", messages=ques
   Bits of English slip in as often as before: in about a third of the Korean answers.
 - **One answer at a time.** Up to 8 more requests wait. A program that closes its connection stops its answer.
 - **Long conversations stay quick.** What was read of the last ones is kept, so only what is new is read. A prompt may have
-  up to 56,000 tokens (`max_prompt`), which takes 8.3 GB of memory in all; an answer is cut at `max_tokens` of the
+  up to 56,000 tokens (`max_prompt`), which takes 8.8 GB of memory in all; an answer is cut at `max_tokens` of the
   settings, even if a request asks for more.
 - **Only this Mac can reach it,** and web pages cannot. For other machines set `host` and an `api_key`; the connection is
   not encrypted.
@@ -112,26 +112,41 @@ and the server. It remembers them in `~/.config/dotori/settings.json`, which onl
 
 ## How fast
 
-Measured on one Mac: M5, 16 GB, on power, MLX 0.32.5. Other chips and slower SSDs were not tried yet.
+Measured on one Mac: M5, 16 GB, on power. Other chips and slower SSDs were not tried yet.
 
-| | speed | most memory |
+dotori guesses up to three words ahead and checks them all at once ([how](#how-it-works)). How much faster that is
+depends on how easy the text is to guess. Both ways took turns, with other programs open:
+
+| tokens/s | `--draft off` | with guesses | |
+|---|---|---|---|
+| chat | 17.4 | 23.1 | +33% |
+| code | 18.9 | 27.4 | +44% |
+| tool calls | 19.0 | 28.2 | +49% |
+
+These always took the likeliest word. With the usual sampling it was +16%, +26% and +43%, and +32% with thinking. After a
+text of 56,000 tokens an answer in plain English was only 6% faster: fewer guesses were right.
+
+The guesses take 0.4 to 0.8 GB, which `--draft off` saves. The memory in this table is with them. The speed is older and
+without them:
+
+| | speed with `--draft off` | most memory |
 |---|---|---|
-| short questions (chat, code, tool calls), 60 tokens | 24.0 / 22.8 / 20.8 tokens/s | 6.5 GB |
-| after a prompt of 2,600 tokens (read in 6.5 s) | 17 tokens/s | 7.2 GB |
-| after a prompt of 16,000 tokens (read in 36 s) | 18 tokens/s | 7.6 GB |
-| server, 12,000 tokens and then a second question | 18 tokens/s | 7.7 GB |
-| a picture of 1,000 x 700 (first word after 3.6 s) | 21 tokens/s | 6.7 GB |
-| server, 13,900 tokens, the largest picture and then a second question | 21 tokens/s | 7.7 GB |
-| server, a conversation of 48,000 tokens with the largest picture (read in 2 min 5 s) | 19 tokens/s | 8.1 GB |
-| the same at the limit of 56,000 tokens | 19 tokens/s | 8.3 GB |
+| short questions (chat, code, tool calls), 60 tokens | 24.0 / 22.8 / 20.8 tokens/s | 7.2 GB |
+| after a prompt of 2,600 tokens (read in 6.5 s) | 17 tokens/s | 7.7 GB |
+| after a prompt of 16,000 tokens (read in 36 s) | 18 tokens/s | 7.9 GB |
+| server, 12,000 tokens and then a second question | 18 tokens/s | 8.1 GB |
+| a picture of 1,000 x 700 (first word after 3.6 s) | 21 tokens/s | 7.3 GB |
+| server, 13,900 tokens, the largest picture and then a second question | 21 tokens/s | 8.1 GB |
+| server, a conversation of 48,000 tokens with the largest picture (read in 2 min 5 s) | 19 tokens/s | 8.3 GB |
+| the same at the limit of 56,000 tokens | 19 tokens/s | 8.8 GB |
 
 The prompts of 2,600 and 16,000 tokens were measured while the screen kept the GPU busy, which costs about a sixth of
-the speed. The rows with pictures and with 48,000 tokens or more are from MLX 0.33.0, the latter with other programs
-open.
+the speed, and the first four speeds with MLX 0.32.5. All else is from MLX 0.33.0, the rows with 48,000 tokens or more
+with other programs open.
 
 The pool of experts always has the same size. What grows with the length of the text is the rest, and only slowly:
 
-![Four bars on a scale of 16 GB, the memory of the Mac. Most memory used: short questions 6.5 GB, after a prompt of 2,600 tokens 7.2 GB, after a prompt of 16,000 tokens 7.6 GB, server at its limit of 56,000 tokens 8.3 GB. In each, 4.5 GB are the pool of experts.](https://raw.githubusercontent.com/sciencemj/dotori/main/assets/situations.en.svg)
+![Four bars on a scale of 16 GB, the memory of the Mac. Most memory used: short questions 7.2 GB, after a prompt of 2,600 tokens 7.7 GB, after a prompt of 16,000 tokens 7.9 GB, server at its limit of 56,000 tokens 8.8 GB. In each, 4.5 GB are the pool of experts.](https://raw.githubusercontent.com/sciencemj/dotori/main/assets/situations.en.svg)
 
 To measure your own Mac, clone this repository and run:
 
@@ -155,6 +170,11 @@ The GPU has to stop at each of the 40 layers to say which experts it needs. Thes
 - **A pool of 4.5 GB** holds the 2,543 experts used last, out of 10,240. Most of what a token needs is there.
 - **Guessing one layer ahead.** While a layer runs, the choice of the next one is guessed and read. About half of the
   missing experts are already on their way when they are asked for.
+- **Guessing the next words.** The model comes with one more layer, trained to guess the word after the next. Its
+  guesses are right 7 to 9 times out of 10, and for two words the GPU needs only 1.35 times as long as for one. When the
+  layer is sure, the model reads its guesses, up to three, together with the last word, and says itself what comes after
+  each. The first guess it does not agree with is taken back with all behind it. So the guesses change the speed, not
+  what the model says, apart from rounding.
 - **No idle GPU.** While the SSD works, the GPU does everything that does not need the experts.
 - **Straight into the GPU's memory.** Each expert is one piece in the file, and is read past the system's cache right
   into its place in the pool.
@@ -189,7 +209,6 @@ It also remembers a conversation in 8 bits instead of 16 (`kv_bits`), which save
 
 ## What it cannot do yet
 
-- Drafting several words at once (MTP). The weights for it are in the model repository already.
 - Videos.
 - More than one answer at a time.
 - Prompts above 56,000 tokens were not tried with 8 bits. Memory grows with the length.
