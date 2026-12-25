@@ -1,0 +1,663 @@
+"""The chat part of OpenAI's API over HTTP, for programs on this Mac:   qwen4-on-ssd serve"""
+
+import copy
+import hmac
+import json
+import queue
+import select
+import socket
+import sys
+import threading
+import time
+import traceback
+import uuid
+from collections.abc import Callable, Iterable, Iterator
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
+from dataclasses import dataclass, field
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from ipaddress import ip_address
+from typing import Any
+from urllib.parse import urlsplit
+
+from qwen4_on_ssd.settings import THINK
+
+MODEL = "qwen4-35b-a3b"
+LARGEST = 16 << 20  # bytes of a request
+WAITING = 8  # requests that may wait while one is answered
+KEPT = 3  # conversations whose reading is kept, if there is room (see `Brain.read`)
+
+# OpenAI's levels of thinking and this model's
+EFFORTS = {name: name for name in THINK} | {
+    "none": "off",
+    "minimal": "low",
+    "medium": "high",
+    "max": "xhigh",
+}
+# What would change the answer and cannot be done, with the values that ask for nothing.
+CANNOT: dict[str, tuple[Any, ...]] = {
+    "n": (1,),
+    "logprobs": (False,),
+    "frequency_penalty": (0,),
+    "presence_penalty": (0,),
+    "logit_bias": ({},),
+    "response_format": ({"type": "text"},),
+    "modalities": (["text"],),
+    "functions": ([],),
+    "web_search_options": (),
+}
+
+
+class Refusal(Exception):
+    """An error as OpenAI's API tells it."""
+
+    def __init__(self, status: int, message: str, param: str | None = None, code: str = ""):
+        self.status = status
+        kind = "invalid_request_error" if status < 500 else "server_error"
+        self.body = {
+            "error": {"message": message, "type": kind, "param": param, "code": code or None}
+        }
+
+
+# What the client sent
+
+
+def number(body: dict[str, Any], name: str, default: Any, low: float, high: float) -> Any:
+    """A number of the request, whole if the default is."""
+    if (value := body.get(name)) is None:
+        return default
+    kinds = int if isinstance(default, int) else (int, float)
+    if isinstance(value, bool) or not isinstance(value, kinds) or not low <= value <= high:
+        whole = "whole " if isinstance(default, int) else ""
+        raise Refusal(400, f"{name} must be a {whole}number from {low} to {high}.", name)
+    return value
+
+
+def read_messages(given: Any) -> list[dict[str, Any]]:
+    """The messages as the chat template wants them."""
+    if not isinstance(given, list) or not given:
+        raise Refusal(400, "messages must be a list with at least one message.", "messages")
+    messages = []
+    for i, m in enumerate(given):
+        at = f"messages[{i}]"
+        role = m.get("role") if isinstance(m, dict) else None
+        if role not in ("system", "developer", "user", "assistant", "tool"):
+            raise Refusal(
+                400, "The role must be system, developer, user, assistant or tool.", f"{at}.role"
+            )
+        content = m.get("content")
+        if isinstance(content, list):
+            for part in content:
+                kind = part.get("type") if isinstance(part, dict) else None
+                if kind not in ("text", "refusal") or not isinstance(part.get(kind), str):
+                    raise Refusal(
+                        400,
+                        f"This server reads only text, not parts of type {kind!r} (no pictures, "
+                        "sound or files).",
+                        f"{at}.content",
+                    )
+            content = "".join(part[part["type"]] for part in content)
+        if not isinstance(content, str | None):
+            raise Refusal(400, "The content must be a text or a list of parts.", f"{at}.content")
+        message = {"role": role, "content": content or ""}
+        if role == "tool":
+            message["tool_call_id"] = m.get("tool_call_id")
+        if role == "assistant":
+            thoughts = m.get("reasoning_content") or m.get("reasoning")
+            if isinstance(thoughts, str):
+                message["reasoning_content"] = thoughts
+            try:
+                message["tool_calls"] = [read_call(call) for call in m.get("tool_calls") or []]
+            except (AttributeError, KeyError, TypeError, ValueError):
+                raise Refusal(
+                    400,
+                    "Each call must have a function with a name and arguments as a JSON object.",
+                    f"{at}.tool_calls",
+                ) from None
+        messages.append(message)
+    return messages
+
+
+def read_call(call: Any) -> dict[str, Any]:
+    function = call["function"]
+    arguments = function.get("arguments") or {}
+    if isinstance(arguments, str):
+        arguments = json.loads(arguments)
+    function = {"name": str(function["name"]), "arguments": dict(arguments)}
+    return {"id": call.get("id"), "function": function}
+
+
+def read_tools(body: dict[str, Any], start: str) -> tuple[list[dict[str, Any]], str]:
+    """The tools, and the text an answer must start with so that it calls the tool asked for."""
+    tools, choice = body.get("tools") or [], body.get("tool_choice") or "auto"
+    names = set()
+    try:
+        for tool in tools:
+            function = tool["function"]
+            if tool["type"] != "function" or not isinstance(function["name"], str):
+                raise ValueError
+            if not isinstance(function.get("parameters"), dict | None):
+                raise ValueError
+            names.add(function["name"])
+    except (AttributeError, KeyError, TypeError, ValueError):
+        raise Refusal(
+            400, "Each tool must be of type function, with a name and a schema.", "tools"
+        ) from None
+    if choice == "none":
+        return [], ""
+    if choice == "auto":
+        return tools, ""
+    if choice == "required" and tools:
+        return tools, start
+    if isinstance(choice, dict) and choice.get("type") == "function":
+        function = choice.get("function")
+        name = function.get("name") if isinstance(function, dict) else None
+        if isinstance(name, str) and name in names:
+            return tools, f"{start}\n<function={name}>\n"
+    raise Refusal(
+        400,
+        "tool_choice must be none, auto, required or a function that is one of the tools.",
+        "tool_choice",
+    )
+
+
+# What the client gets
+
+
+class Split:
+    """Sorts the text of an answer, as it comes in pieces, into thoughts, content and tool calls.
+    It gives them as the `delta`s of OpenAI's API."""
+
+    def __init__(
+        self, tokenizer: Any, thinking: bool, tools: list[Any], stop: list[str], single: bool
+    ):
+        self.tokenizer, self.tools, self.single = tokenizer, tools, single
+        self.ends = {
+            "reasoning_content": [tokenizer.think_end],
+            "content": [*stop, *([tokenizer.tool_call_start] if tools else [])],
+            "call": [tokenizer.tool_call_end],
+        }
+        self.part = "reasoning_content" if thinking else "content"
+        self.held, self.calls, self.done = "", 0, False
+
+    def add(self, text: str, last: bool = False) -> Iterator[dict[str, Any]]:
+        self.held += text
+        while not self.done:
+            ends = self.ends[self.part]
+            found = [(at, end) for end in ends if (at := self.held.find(end)) >= 0]
+            if not found:
+                break
+            at, end = min(found)
+            piece, self.held = self.held[:at], self.held[at + len(end) :]
+            yield from self.give(piece, end)
+            if self.part != "content":
+                self.part = "content"
+            elif end == self.tokenizer.tool_call_start:
+                self.part = "call"
+            else:
+                self.done = True
+        if self.done or (self.part == "call" and not last):
+            return  # a call is given as a whole
+        # The end of the text may be the start of a mark: wait for more.
+        starts = [end[:n] for end in ends for n in range(1, len(end))]
+        wait = 0 if last else max((len(s) for s in starts if self.held.endswith(s)), default=0)
+        piece, self.held = self.held[: len(self.held) - wait], self.held[len(self.held) - wait :]
+        yield from self.give(piece)
+
+    def give(self, piece: str, end: str = "") -> Iterator[dict[str, Any]]:
+        if self.part == "call":
+            try:
+                call = self.tokenizer.tool_parser(piece, self.tools)
+                function = {"name": call["name"], "arguments": json.dumps(call["arguments"])}
+            except Exception:  # the parser meets whatever the model wrote: show that instead
+                yield {"content": self.tokenizer.tool_call_start + piece + end}
+                return
+            yield {
+                "tool_calls": [
+                    {
+                        "index": self.calls,
+                        "id": f"call_{uuid.uuid4().hex[:24]}",
+                        "type": "function",
+                        "function": function,
+                    }
+                ]
+            }
+            self.calls += 1
+            self.done = self.single
+        elif piece:
+            yield {self.part: piece}
+
+
+# The engine
+
+
+@dataclass
+class Job:
+    """One answer to make."""
+
+    ids: list[int]
+    limit: int
+    pick: Callable[[Any], Any]
+    thinking: bool
+    force: list[int]  # what to say right after the thoughts
+    split: Split
+    out: queue.SimpleQueue[int | Exception | None] = field(default_factory=queue.SimpleQueue)
+    gone: threading.Event = field(default_factory=threading.Event)  # nobody waits for it any more
+    known: int = 0  # tokens of the prompt that had been read before
+    speed: float = 0
+
+
+class Brain:
+    """The engine, in a thread of its own: MLX wants its arrays used where they were made. That
+    thread also makes one answer after the other."""
+
+    def __init__(self, engine: Callable[[], Any], tokenizer: Any, args: Any):
+        self.thread = ThreadPoolExecutor(1)
+        self.engine = self.thread.submit(engine).result()
+        self.tokenizer, self.args = tokenizer, args
+        self.tokenizer_lock = threading.Lock()  # it is not made for several threads
+        self.kept: dict[tuple[int, ...], Any] = {}  # tokens: the state after them, last used last
+        self.closing = False
+
+    def close(self) -> None:
+        self.closing = True
+        self.thread.submit(self.engine.close)
+        self.thread.shutdown()
+
+    def job(self, body: Any) -> Job:
+        """What to do for a request, or a Refusal."""
+        from mlx_lm.sample_utils import make_sampler
+
+        args, tokenizer = self.args, self.tokenizer
+        if not isinstance(body, dict):
+            raise Refusal(400, "The request must be a JSON object.")
+        for name, fine in CANNOT.items():
+            if body.get(name) is not None and body[name] not in fine:
+                raise Refusal(400, f"This server cannot do {name}.", name, "unsupported_parameter")
+        messages = read_messages(body.get("messages"))
+        tools, force = read_tools(body, tokenizer.tool_call_start)
+        effort = body.get("reasoning_effort") or args.think
+        if not isinstance(effort, str) or effort not in EFFORTS:
+            raise Refusal(
+                400, f"reasoning_effort must be one of: {', '.join(EFFORTS)}.", "reasoning_effort"
+            )
+        effort = EFFORTS[effort]
+        stop = body.get("stop") or []
+        stop = [stop] if isinstance(stop, str) else stop
+        if (
+            not isinstance(stop, list)
+            or len(stop) > 4
+            or not all(isinstance(s, str) and s for s in stop)
+        ):
+            raise Refusal(400, "stop must be a text or up to 4 texts.", "stop")
+        limits = [
+            number(body, n, 1 << 30, 1, 1 << 30) for n in ("max_tokens", "max_completion_tokens")
+        ]
+        temperature = number(body, "temperature", args.temperature, 0, 2)
+        top_p = number(body, "top_p", args.top_p, 0, 1)
+        with self.tokenizer_lock:
+            text = tokenizer.apply_chat_template(
+                messages,
+                tokenize=False,
+                add_generation_prompt=True,
+                tools=tools or None,
+                enable_thinking=effort != "off",
+                reasoning_effort=effort,
+            )
+            text = text.encode("utf-8", "replace").decode()  # half a letter of UTF-16: "?"
+            # No text has 32 letters a token: do not even count the tokens of a book.
+            short = len(text) <= 32 * args.max_prompt
+            ids = tokenizer.encode(text, add_special_tokens=False) if short else []
+            forced = tokenizer.encode(force, add_special_tokens=False) if force else []
+        if not short or len(ids) > args.max_prompt:
+            size = f"{len(ids)} tokens" if short else f"{len(text)} letters"
+            raise Refusal(
+                400,
+                f"The prompt has {size}; this server takes up to {args.max_prompt} tokens "
+                "(max_prompt in its settings).",
+                "messages",
+                "context_length_exceeded",
+            )
+        return Job(
+            ids,
+            min(args.max_tokens, *limits),
+            make_sampler(temperature if top_p else 0, top_p, top_k=args.top_k),
+            effort != "off",
+            forced,
+            Split(
+                tokenizer, effort != "off", tools, stop, body.get("parallel_tool_calls") is False
+            ),
+        )
+
+    def start(self, job: Job) -> None:
+        self.thread.submit(self.answer, job)
+
+    # From here on in the engine's thread.
+
+    def answer(self, job: Job) -> None:
+        """Puts the tokens of the answer into `job.out`, then None or what went wrong."""
+        try:
+            state = self.read(job)
+            count, start = 0, time.perf_counter()
+            with closing(self.say(job, state)) as tokens:
+                for token in tokens:
+                    count += 1
+                    if count == 1:
+                        start = time.perf_counter()
+                    else:
+                        job.speed = (count - 1) / (time.perf_counter() - start)
+                    job.out.put(token)
+        except Exception as error:
+            job.out.put(error)
+        else:
+            job.out.put(None)
+
+    def left(self, job: Job) -> bool:
+        return self.closing or job.gone.is_set()
+
+    def read(self, job: Job) -> Any:
+        """A state that has read the prompt but for its last token. What was read is kept, for the
+        next question of the same conversation: a state cannot go back, so work goes on from a
+        copy. All kept states together hold no more tokens than the longest prompt."""
+        ids, step = tuple(job.ids[:-1]), self.engine.step
+        known = max((k for k in self.kept if k == ids[: len(k)]), key=len, default=())
+        state = self.kept.pop(known, None)
+        if state:
+            self.kept[known] = state
+        state = copy.deepcopy(state) or self.engine.state()
+        while self.kept and (
+            len(self.kept) >= KEPT
+            or sum(len(k) for k in self.kept) + len(ids) > self.args.max_prompt
+        ):
+            del self.kept[next(iter(self.kept))]
+        job.known = len(known)
+        for i in range(len(known), len(ids), step):
+            if self.left(job):
+                break
+            self.engine.read(list(ids[i : i + step]), state, answer=False)
+        if state.n:
+            self.kept[ids[: state.n]] = state
+        return copy.deepcopy(state)
+
+    def say(self, job: Job, state: Any) -> Iterator[int]:
+        ids, force, count = job.ids[-1:], job.force, job.limit
+        if force and not job.thinking:
+            yield from force
+            count -= len(force)
+            ids, force = ids + force, []
+        while count > 0 and not self.left(job):
+            for token in self.engine.stream(ids, state, count, job.pick):
+                yield token
+                count -= 1
+                if self.left(job):
+                    return
+                if force and token == self.tokenizer.think_end_id:
+                    yield from force
+                    count -= len(force)
+                    ids, force = [token, *force], []  # the state has not read `token` yet
+                    break
+            else:
+                return
+
+
+# HTTP
+
+
+class Server(ThreadingHTTPServer):
+    brain: Brain  # comes after the port is taken: that fails sooner
+
+    def __init__(self, args: Any):
+        self.key, self.created = args.api_key, int(time.time())
+        # On this Mac only: then a page of the web that points a name of its own to 127.0.0.1 must
+        # not get in either. Its requests carry that name.
+        local = ip_address(args.host).is_loopback
+        self.names = {args.host, "127.0.0.1", "localhost"} if local else None
+        self.room = threading.BoundedSemaphore(1 + WAITING)
+        super().__init__((args.host, args.port), Handler)
+
+
+class Handler(BaseHTTPRequestHandler):
+    server: Server
+    timeout = 60  # seconds a client may keep us waiting for its bytes
+    disable_nagle_algorithm = True  # words are to arrive one by one
+    streaming = False
+
+    def do_GET(self) -> None:
+        self.run(self.models)
+
+    def do_POST(self) -> None:
+        self.run(self.chat)
+
+    def run(self, act: Callable[[bytes], None]) -> None:
+        try:
+            # First take in what was sent: a closed connection with bytes left loses the answer.
+            sent = self.rfile.read(self.length())
+            self.check_access()
+            act(sent)
+        except Refusal as error:
+            self.fail(error)
+        except (ConnectionError, TimeoutError):
+            self.log_message("the client has left")
+        except Exception as error:
+            # not the message of the error: it might hold a piece of the conversation
+            where = "".join(traceback.format_tb(error.__traceback__))
+            print(f"{type(error).__name__}\n{where}", file=sys.stderr)
+            self.fail(Refusal(500, "Something went wrong here; the server's terminal says where."))
+
+    def length(self) -> int:
+        given = self.headers.get("Content-Length") or "0"
+        if self.headers.get("Transfer-Encoding") or not given.isdecimal():
+            raise Refusal(411, "Send the request in one piece, with its Content-Length.")
+        if int(given) > LARGEST:
+            raise Refusal(413, f"The request is larger than {LARGEST >> 20} MB.")
+        return int(given)
+
+    def check_access(self) -> None:
+        try:
+            name = urlsplit(f"//{self.headers.get('Host', '')}").hostname
+        except ValueError:
+            name = None
+        if self.server.names and name not in self.server.names:
+            raise Refusal(403, "This server answers only to 127.0.0.1 and localhost.")
+        given = self.headers.get("Authorization", "").removeprefix("Bearer ").strip()
+        if self.server.key and not hmac.compare_digest(given.encode(), self.server.key.encode()):
+            raise Refusal(401, "This is not the API key of this server.", code="invalid_api_key")
+
+    def send_error(self, code: int, message: str | None = None, explain: str | None = None) -> None:
+        self.fail(Refusal(code, message or "This request cannot be read."))
+
+    def fail(self, error: Refusal) -> None:
+        try:
+            if self.streaming:
+                self.event(error.body)
+            else:
+                self.reply(error.body, error.status)
+        except (ConnectionError, TimeoutError):
+            pass
+
+    def reply(self, body: Any, status: int = 200) -> None:
+        data = json.dumps(body).encode()
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+    def event(self, body: Any) -> None:
+        self.wfile.write(b"data: " + json.dumps(body).encode() + b"\n\n")
+        self.wrote = time.monotonic()
+
+    def models(self, _: bytes) -> None:
+        if urlsplit(self.path).path.rstrip("/") != "/v1/models":
+            raise Refusal(404, "There are only GET /v1/models and POST /v1/chat/completions.")
+        model = {
+            "id": MODEL,
+            "object": "model",
+            "created": self.server.created,
+            "owned_by": "qwen4-on-ssd",
+        }
+        self.reply({"object": "list", "data": [model]})
+
+    def chat(self, sent: bytes) -> None:
+        if urlsplit(self.path).path.rstrip("/") != "/v1/chat/completions":
+            raise Refusal(404, "There are only GET /v1/models and POST /v1/chat/completions.")
+        # A web page can send other types to any address without being asked for permission.
+        if self.headers.get_content_type() != "application/json":
+            raise Refusal(415, "The Content-Type must be application/json.")
+        try:
+            body = json.loads(sent)
+        except (ValueError, RecursionError):
+            raise Refusal(400, "The request is not JSON.") from None
+        brain = self.server.brain
+        job = brain.job(body)
+        options = body.get("stream_options")
+        usage = isinstance(options, dict) and bool(options.get("include_usage"))
+        if not self.server.room.acquire(blocking=False):
+            raise Refusal(
+                503, "Too many requests are waiting already.", code="server_is_overloaded"
+            )
+        try:
+            brain.start(job)
+            self.answer(job, bool(body.get("stream")), usage)
+        finally:
+            job.gone.set()
+            self.server.room.release()
+
+    def answer(self, job: Job, stream: bool, with_usage: bool) -> None:
+        said, thought = 0, 0
+        split, text = job.split, self.server.brain.tokenizer.detokenizer
+
+        def deltas() -> Iterator[dict[str, Any]]:
+            nonlocal said, thought
+            for token in self.tokens(job):
+                said += 1
+                thought += split.part == "reasoning_content"
+                text.add_token(token)
+                yield from split.add(text.last_segment)
+                if split.done:
+                    return
+            text.finalize()
+            yield from split.add(text.last_segment, last=True)
+
+        def end() -> tuple[str, dict[str, Any]]:
+            finish = "tool_calls" if split.calls else "stop"
+            if said >= job.limit and not split.done:
+                finish = "length"
+            return finish, {
+                "prompt_tokens": len(job.ids),
+                "completion_tokens": said,
+                "total_tokens": len(job.ids) + said,
+                "prompt_tokens_details": {"cached_tokens": job.known},
+                "completion_tokens_details": {"reasoning_tokens": thought},
+            }
+
+        head = {
+            "id": f"chatcmpl-{uuid.uuid4().hex}",
+            "object": "chat.completion.chunk" if stream else "chat.completion",
+            "created": int(time.time()),
+            "model": MODEL,
+        }
+        if stream:
+            usage = self.stream(head, deltas(), end, with_usage)
+        else:
+            message = whole(deltas())
+            finish, usage = end()
+            choice = {"index": 0, "message": message, "logprobs": None, "finish_reason": finish}
+            self.reply({**head, "choices": [choice], "usage": usage})
+        self.log_message(
+            "%d tokens read (%d known), %d said, %.1f a second",
+            len(job.ids),
+            job.known,
+            usage["completion_tokens"],
+            job.speed,
+        )
+
+    def stream(
+        self,
+        head: dict[str, Any],
+        deltas: Iterable[dict[str, Any]],
+        end: Callable[[], tuple[str, dict[str, Any]]],
+        with_usage: bool,
+    ) -> dict[str, Any]:
+        def chunk(delta: dict[str, Any], finish: str | None = None) -> None:
+            choice = {"index": 0, "delta": delta, "logprobs": None, "finish_reason": finish}
+            self.event({**head, "choices": [choice], **({"usage": None} if with_usage else {})})
+
+        self.send_response(200)
+        self.send_header("Content-Type", "text/event-stream")
+        self.send_header("Cache-Control", "no-cache")
+        self.end_headers()
+        self.streaming = True
+        chunk({"role": "assistant", "content": ""})
+        for delta in deltas:
+            chunk(delta)
+        finish, usage = end()
+        chunk({}, finish)
+        if with_usage:
+            self.event({**head, "choices": [], "usage": usage})
+        self.wfile.write(b"data: [DONE]\n\n")
+        return usage
+
+    def tokens(self, job: Job) -> Iterator[int]:
+        """The tokens of the answer as they come, for as long as the client is there."""
+        while True:
+            try:
+                token = job.out.get(timeout=0.5)
+            except queue.Empty:
+                token = -1
+            readable = select.select([self.connection], [], [], 0)[0]
+            if readable and not self.connection.recv(1, socket.MSG_PEEK):
+                raise ConnectionAbortedError
+            if self.streaming and time.monotonic() - self.wrote > 5:
+                self.wfile.write(b": still at it\n\n")  # a comment, so that nobody gives up
+                self.wrote = time.monotonic()
+            if token is None:
+                return
+            if isinstance(token, Exception):
+                raise token
+            if token >= 0:
+                yield token
+
+
+def whole(deltas: Iterable[dict[str, Any]]) -> dict[str, Any]:
+    """The message that these deltas make together."""
+    message: dict[str, Any] = {"role": "assistant", "content": "", "refusal": None}
+    for delta in deltas:
+        for call in delta.get("tool_calls", []):
+            del call["index"]
+        for part, new in delta.items():
+            message[part] = message[part] + new if part in message else new
+    if "tool_calls" in message:
+        message["content"] = message["content"] or None
+    return message
+
+
+def serve(args: Any) -> None:
+    """Runs until Ctrl-C."""
+    from mlx_lm.utils import load_tokenizer
+
+    from qwen4_on_ssd.cli import model_folder
+    from qwen4_on_ssd.engine import Engine
+
+    if not ip_address(args.host).is_loopback and not args.api_key:
+        sys.exit("Other machines could use this server: set an api_key first, or host 127.0.0.1.")
+    try:
+        server = Server(args)
+    except OSError as error:
+        sys.exit(f"Cannot listen on {args.host}:{args.port}: {error.strerror}")
+    folder = model_folder(args)
+    print("Opening the model ...", flush=True)
+    server.brain = Brain(
+        lambda: Engine(folder, args.pool_gb, fast_gpu=args.fast_gpu == "on"),
+        load_tokenizer(folder),
+        args,
+    )
+    key = "your API key" if args.api_key else "any API key"
+    print(f"Ready: base URL http://{args.host}:{args.port}/v1, {key}. Ctrl-C ends.", flush=True)
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        print("\nClosing ...")
+    finally:
+        server.server_close()
+        server.brain.close()

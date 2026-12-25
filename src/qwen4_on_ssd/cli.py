@@ -152,7 +152,9 @@ def main() -> None:
         sys.exit("This needs a Mac with Apple Silicon.")
 
     if args.command == "serve":
-        sys.exit("The server comes with the next commit.")
+        from qwen4_on_ssd.server import serve
+
+        return serve(args)
     chat = Chat(args)
     if args.question:
         return chat.answer(" ".join(args.question))

@@ -21,9 +21,48 @@ uvx --from git+https://github.com/sciencemj/qwen4-on-ssd qwen4-on-ssd
 qwen4-on-ssd "하늘은 왜 파래?"           # 질문 하나
 qwen4-on-ssd --think off                # 생각하지 않고 바로 답하기: off, low(기본), high, xhigh
 qwen4-on-ssd --model ~/models/qwen4     # 직접 받은 모델 폴더
+qwen4-on-ssd serve                      # OpenAI 방식 API 서버(아래 참고)
+qwen4-on-ssd settings                   # 설정 화면
 ```
 
 파이썬에서 쓰는 방법은 [영어 문서](README.md#try-it)에 있습니다.
+
+## 다른 프로그램에서 쓰기
+
+`qwen4-on-ssd serve`를 켜 두면 `http://127.0.0.1:8435/v1`에서 OpenAI 채팅 API처럼 답합니다. OpenAI를 쓰는 프로그램은 대부분
+주소(base URL)만 바꾸면 됩니다. 모델 이름과 API 키는 아무 값이나 됩니다.
+
+```bash
+curl http://127.0.0.1:8435/v1/chat/completions -H "Content-Type: application/json" \
+  -d '{"messages": [{"role": "user", "content": "하늘은 왜 파래?"}]}'
+```
+
+```python
+from openai import OpenAI
+
+client = OpenAI(base_url="http://127.0.0.1:8435/v1", api_key="none")
+question = [{"role": "user", "content": "하늘은 왜 파래?"}]
+for chunk in client.chat.completions.create(model="qwen4-35b-a3b", messages=question, stream=True):
+    print(chunk.choices[0].delta.content or "", end="", flush=True)
+```
+
+- **되는 것:** `GET /v1/models`, `POST /v1/chat/completions`. `stream`, `tools`, `tool_choice`, `stop`, `temperature`,
+  `top_p`, `max_tokens`, `reasoning_effort`(`none`, `low`, `high`, `xhigh`. `minimal`은 `low`, `medium`은 `high`, `max`는
+  `xhigh`로 봅니다)를 받습니다. 모델의 생각은 답과 섞지 않고 `reasoning_content`에 따로 보냅니다.
+- **거절하는 것:** 사진, 1보다 큰 `n`, `response_format`(JSON 모드), 페널티, `logprobs`.
+- **한 번에 답 하나:** 나머지 요청은 8개까지 기다립니다. 프로그램이 연결을 끊으면 답도 멈춥니다.
+- **긴 대화도 빠르게:** 최근 대화에서 읽은 내용을 기억해 두고 새로 붙은 부분만 읽습니다. 입력은 16,000토큰까지
+  받습니다(`max_prompt`). 요청이 더 길게 달라고 해도 답은 설정의 `max_tokens`에서 끊습니다.
+- **이 Mac에서만 접속:** 웹 페이지도 쓸 수 없습니다. 다른 기기에서 쓰려면 `host`와 `api_key`를 정하세요. 통신은 암호화하지
+  않습니다.
+
+## 설정
+
+`qwen4-on-ssd settings`를 실행하면 화살표 키와 Enter로 모델 폴더, 메모리, 생각 정도, 답 고르는 방식, 서버를 바꿀 수 있습니다.
+설정은 나만 읽을 수 있는 `~/.config/qwen4-on-ssd/settings.json`에 남습니다. `--think high`나 `--port 9000` 같은 옵션은
+그 실행에서만 파일보다 먼저 적용됩니다. 전체 목록은 `qwen4-on-ssd --help`로 봅니다.
+
+`serve`와 `settings`는 한 단어만 썼을 때 명령입니다. 모델에게 그 단어를 물으려면 물음표나 다른 말을 붙이세요.
 
 ## 속도
 
@@ -34,6 +73,7 @@ Mac 한 대(M5 16GB, 전원 연결, MLX 0.32.5)에서 잰 값입니다. 다른 �
 | 짧은 질문(대화, 코드, 도구 호출), 60토큰 | 24.0 / 22.8 / 20.8 tok/s | 6.5GB |
 | 2,600토큰 입력 뒤(읽는 데 6.5초) | 17 tok/s | 7.2GB |
 | 16,000토큰 입력 뒤(읽는 데 36초) | 18 tok/s | 7.6GB |
+| 서버에서 12,000토큰 입력 뒤 이어서 질문 | 18 tok/s | 7.7GB |
 
 긴 입력 두 개는 화면이 GPU를 쓰는 중에 재서 약 6분의 1 느리게 나온 값입니다.
 
@@ -59,7 +99,7 @@ SSD는 읽기만 하고 쓰지 않습니다.
 ## 아직 안 되는 것
 
 - 사진 읽기, 여러 단어 미리 찍기(MTP). 두 가지에 필요한 가중치는 모델 저장소에 이미 들어 있습니다.
-- 동시에 여러 대화. 서버 기능도 없습니다.
+- 동시에 여러 답 만들기.
 - 16,000토큰보다 긴 입력은 재지 않았습니다. 길수록 메모리를 더 씁니다.
 
 코드는 [MIT](LICENSE), 모델은 Apache 2.0입니다. Qwen의 공식 프로젝트가 아닙니다. 도움받은 프로젝트는

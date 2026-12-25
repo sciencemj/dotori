@@ -21,6 +21,8 @@ The first start downloads the model (31 GB, into `~/.cache/huggingface`). After 
 qwen4-on-ssd "Why is the sky blue?"     # one question
 qwen4-on-ssd --think off                # answer at once: off, low (default), high, xhigh
 qwen4-on-ssd --model ~/models/qwen4     # a folder you downloaded yourself
+qwen4-on-ssd serve                      # a server with an OpenAI-style API, see below
+qwen4-on-ssd settings                   # a screen to change the settings for good
 ```
 
 From Python (`uv add git+https://github.com/sciencemj/qwen4-on-ssd`):
@@ -38,6 +40,43 @@ for token in engine.stream(ids):  # the likeliest words; `pick=` takes a sampler
 engine.close()
 ```
 
+## A server for your programs
+
+`qwen4-on-ssd serve` answers at `http://127.0.0.1:8435/v1` like OpenAI's chat API, so most programs that use OpenAI only
+need this base URL. Any model name and any API key will do.
+
+```bash
+curl http://127.0.0.1:8435/v1/chat/completions -H "Content-Type: application/json" \
+  -d '{"messages": [{"role": "user", "content": "Why is the sky blue?"}]}'
+```
+
+```python
+from openai import OpenAI
+
+client = OpenAI(base_url="http://127.0.0.1:8435/v1", api_key="none")
+question = [{"role": "user", "content": "Why is the sky blue?"}]
+for chunk in client.chat.completions.create(model="qwen4-35b-a3b", messages=question, stream=True):
+    print(chunk.choices[0].delta.content or "", end="", flush=True)
+```
+
+- **What it can do:** `GET /v1/models` and `POST /v1/chat/completions`, also with `stream`, `tools`, `tool_choice`, `stop`,
+  `temperature`, `top_p`, `max_tokens` and `reasoning_effort` (`none`, `low`, `high`, `xhigh`; `minimal` counts as `low`,
+  `medium` as `high`, `max` as `xhigh`). The model's thoughts come apart from the answer, in `reasoning_content`.
+- **What it refuses:** pictures, `n` above 1, `response_format` (JSON mode), penalties and `logprobs`.
+- **One answer at a time.** Up to 8 more requests wait. A program that closes its connection stops its answer.
+- **Long conversations stay quick.** What was read of the last ones is kept, so only what is new is read. A prompt may have
+  up to 16,000 tokens (`max_prompt`); an answer is cut at `max_tokens` of the settings, even if a request asks for more.
+- **Only this Mac can reach it,** and web pages cannot. For other machines set `host` and an `api_key`; the connection is
+  not encrypted.
+
+## Settings
+
+`qwen4-on-ssd settings` opens a screen where the arrow keys and Enter change the model folder, memory, thinking, sampling
+and the server. It remembers them in `~/.config/qwen4-on-ssd/settings.json`, which only you can read. A flag such as
+`--think high` or `--port 9000` goes before the file, for one run; `qwen4-on-ssd --help` lists them all.
+
+`serve` and `settings` are commands only as a single word: to ask the model about one, add a word or a question mark.
+
 ## How fast
 
 Measured on one Mac: M5, 16 GB, on power, MLX 0.32.5. Other chips and slower SSDs were not tried yet.
@@ -47,6 +86,7 @@ Measured on one Mac: M5, 16 GB, on power, MLX 0.32.5. Other chips and slower SSD
 | short questions (chat, code, tool calls), 60 tokens | 24.0 / 22.8 / 20.8 tokens/s | 6.5 GB |
 | after a prompt of 2,600 tokens (read in 6.5 s) | 17 tokens/s | 7.2 GB |
 | after a prompt of 16,000 tokens (read in 36 s) | 18 tokens/s | 7.6 GB |
+| server, 12,000 tokens and then a second question | 18 tokens/s | 7.7 GB |
 
 The two long prompts were measured while the screen kept the GPU busy, which costs about a sixth of the speed.
 
@@ -82,7 +122,7 @@ mlx-lm to the last bit. The engine normally joins some multiplications to be fas
 ## What it cannot do yet
 
 - Pictures, and drafting several words at once (MTP). The weights for both are in the model repository already.
-- More than one conversation at a time, and there is no server.
+- More than one answer at a time.
 - Prompts above 16,000 tokens were not tried. Memory grows with the length.
 
 ## Thanks
