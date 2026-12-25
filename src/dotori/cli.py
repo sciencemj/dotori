@@ -4,6 +4,7 @@ import argparse
 import copy
 import os
 import platform
+import re
 import sys
 import time
 from ctypes import CDLL, c_uint64
@@ -13,6 +14,9 @@ from typing import Any
 from dotori import settings
 
 REPO = "sciencemj/Qwen4-35B-A3B-4bit-on-ssd"
+SIGHT = "vision.safetensors"  # the part of the model that sees pictures
+# what follows /picture: a file, as a terminal writes it when one is dropped there, and a question
+PICTURE = re.compile(r"""('[^']+'|"[^"]+"|(?:\\.|[^\s\\])+)\s*(.*)""", re.DOTALL)
 GREY, PLAIN = ("\033[90m", "\033[0m") if sys.stdout.isatty() else ("", "")
 
 
@@ -21,8 +25,19 @@ def model_folder(args: Any) -> Path:
         return Path(args.model)
     from huggingface_hub import snapshot_download
 
-    # The engine cannot read pictures or draft words yet: leave out the weights for that.
-    return Path(snapshot_download(REPO, ignore_patterns=["vision.safetensors", "mtp.safetensors"]))
+    # Pictures may never come, and the engine cannot draft words yet: leave out what is for that.
+    return Path(snapshot_download(REPO, ignore_patterns=[SIGHT, "mtp.safetensors"]))
+
+
+def get_sight(args: Any, folder: Path) -> None:
+    """Downloads the part that sees (0.9 GB) if it is not there."""
+    if (folder / SIGHT).is_file():
+        return
+    if args.model:
+        raise ValueError(f"{folder} has no {SIGHT}, which is needed for pictures")
+    from huggingface_hub import hf_hub_download
+
+    hf_hub_download(REPO, SIGHT, revision=folder.name)
 
 
 def memory_gb() -> float:
@@ -40,7 +55,7 @@ class Chat:
         from dotori.engine import Engine
         from dotori.lm import no_stray_chinese
 
-        folder = model_folder(args)
+        self.args, self.folder = args, (folder := model_folder(args))
         self.engine = Engine(folder, args.pool_gb, fast_gpu=args.fast_gpu == "on")
         self.tokenizer = load_tokenizer(folder)
         self.rule = no_stray_chinese(self.tokenizer.get_vocab())
@@ -48,23 +63,43 @@ class Chat:
         self.pick = make_sampler(
             *settings.sampling(args, thinking=args.think != "off"), top_k=args.top_k
         )
-        self.messages: list[dict[str, str]] = []
-        self.read: list[int] = []  # what `state` has read: the talk up to the last question
+        self.messages: list[dict[str, Any]] = []
+        self.read: list[Any] = []  # what `state` has read: the talk up to the last question
         self.state = self.engine.state()
 
-    def tokens(self, ask: bool) -> list[int]:
-        return self.tokenizer.apply_chat_template(
+    def tokens(self, ask: bool) -> list[Any]:
+        from dotori.pictures import place
+
+        ids = self.tokenizer.apply_chat_template(
             self.messages,
             add_generation_prompt=ask,
             enable_thinking=self.effort != "off",
             reasoning_effort=self.effort,
         )
+        parts = [p for m in self.messages if isinstance(m["content"], list) for p in m["content"]]
+        shown = [p["picture"] for p in parts if p["type"] == "image"]
+        return place(ids, shown, self.engine.picture_id) if shown else ids
 
-    def answer(self, question: str) -> None:
+    def ask(self, files: list[str], question: str) -> None:
+        """A question, about pictures if there are files. A ValueError or OSError says what is
+        wrong with them."""
+        from dotori.pictures import Picture
+
+        shown = [Picture.open(Path(file).expanduser().read_bytes()) for file in files]
+        if shown:
+            get_sight(self.args, self.folder)
+        parts = [{"type": "image", "picture": picture} for picture in shown]
+        self.answer([*parts, {"type": "text", "text": question}] if parts else question)
+
+    def answer(self, question: str | list[dict[str, Any]]) -> None:
         from dotori.lm import asked_in_chinese
 
         self.messages.append({"role": "user", "content": question})
-        so_far, whole = self.tokens(ask=False), self.tokens(ask=True)
+        try:
+            so_far, whole = self.tokens(ask=False), self.tokens(ask=True)
+        except ValueError:
+            self.messages.pop()
+            raise
         if so_far[: len(self.read)] != self.read:
             self.read, self.state = [], self.engine.state()
         for i in range(len(self.read), len(so_far), self.engine.step):
@@ -124,6 +159,13 @@ def arguments(given: list[str] | None = None) -> Any:
         help="one question; without it, a conversation. The single word `serve` starts a server "
         "with an OpenAI-style API, and `settings` opens the settings",
     )
+    parser.add_argument(
+        "--picture",
+        action="append",
+        default=[],
+        metavar="FILE",
+        help="a picture the question is about; can be given several times",
+    )
     for title, group in settings.GROUPS.items():
         flags = parser.add_argument_group(title.lower())
         for name, setting in group.items():
@@ -144,12 +186,26 @@ def arguments(given: list[str] | None = None) -> Any:
     args: Any = parser.parse_args(given)
     word = args.question[0] if len(args.question) == 1 else ""
     args.command = word if word in ("serve", "settings") else "chat"
+    if args.picture and (args.command != "chat" or not args.question):
+        parser.error("--picture needs a question; in a conversation write /picture FILE question")
     if args.command == "settings":
         if any(getattr(args, name) != value for name, value in values.items()):
             parser.error("a flag counts for one run; change it on the settings screen instead")
     elif wrong:  # never start without, say, the API key that the file was meant to ask for
         parser.error(f"{settings.path()}: {'; '.join(wrong)}. `dotori settings` mends it")
     return args
+
+
+def dropped(line: str) -> tuple[list[str], str]:
+    """The picture and the question of `/picture FILE question`; another line is just a question."""
+    command, _, rest = line.partition(" ")
+    if command != "/picture":
+        return [], line
+    if not (found := PICTURE.match(rest.strip())):
+        raise ValueError("write /picture FILE question")
+    file, question = found.groups()
+    file = file[1:-1] if file[0] in "'\"" else re.sub(r"\\(.)", r"\1", file)
+    return [file], question
 
 
 def main() -> None:
@@ -167,8 +223,14 @@ def main() -> None:
         return serve(args)
     chat = Chat(args)
     if args.question:
-        return chat.answer(" ".join(args.question))
-    print(f"{GREY}Ctrl-C stops an answer, Ctrl-D ends.{PLAIN}\n")
+        try:
+            return chat.ask(args.picture, " ".join(args.question))
+        except (OSError, ValueError) as error:
+            sys.exit(str(error))
+    print(
+        f"{GREY}Ctrl-C stops an answer, Ctrl-D ends. "
+        f"/picture FILE question asks about a picture.{PLAIN}\n"
+    )
     while True:
         try:
             question = input("> ").strip()
@@ -176,7 +238,10 @@ def main() -> None:
             return print()
         if question:
             print()
-            chat.answer(question)
+            try:
+                chat.ask(*dropped(question))
+            except (OSError, ValueError) as error:
+                print(f"{error}\n")
 
 
 if __name__ == "__main__":

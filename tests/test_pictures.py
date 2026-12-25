@@ -6,6 +6,7 @@ import io
 from collections.abc import Iterator
 from copy import deepcopy
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -17,6 +18,7 @@ Image: Any = pytest.importorskip("PIL.Image")
 from test_engine import CONFIG, EXPERTS, HIDDEN, LAYERS, D, engine  # noqa: E402, F401
 
 from dotori import pictures  # noqa: E402
+from dotori.cli import Chat  # noqa: E402
 from dotori.engine import Engine  # noqa: E402
 from dotori.pictures import Picture, Spot, place, positions, see  # noqa: E402
 
@@ -161,6 +163,38 @@ def test_a_model_without_that_part_says_so(seeing: Engine, tmp_path: Path):
     seeing.sight = (tmp_path, None)
     with pytest.raises(ValueError, match="cannot see"):
         seeing.read(ids, seeing.state())
+
+
+def test_the_terminal_goes_on_after_a_picture(
+    seeing: Engine, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+):
+    class Tokenizer:
+        detokenizer = SimpleNamespace(
+            reset=lambda: None, add_token=lambda t: None, finalize=lambda: None, last_segment="a"
+        )
+
+        def apply_chat_template(self, messages: Any, add_generation_prompt: bool, **_: Any) -> Any:
+            ids = []
+            for m in messages:
+                for part in m["content"] if isinstance(m["content"], list) else [{"type": "text"}]:
+                    ids += [3, 4] if part["type"] == "text" else [MARK]
+            return ids + [5] * add_generation_prompt
+
+    file = tmp_path / "a photo.png"
+    file.write_bytes(photo(320, 256))
+    chat = Chat.__new__(Chat)
+    chat.args, chat.folder, chat.engine = SimpleNamespace(model=""), tmp_path, seeing
+    chat.tokenizer, chat.rule, chat.effort, chat.limit = Tokenizer(), None, "off", 2
+    chat.pick, chat.messages, chat.read, chat.state = None, [], [], seeing.state()
+    chat.rule = lambda tokens, logits: logits
+    seeing.ends = set()
+    chat.ask([str(file)], "What is it?")
+    assert chat.state.n == 82 and chat.state.at == 12
+    chat.ask([], "And now?")
+    assert chat.state.n == 86 and chat.messages[-1]["content"] == "aaa"
+    with pytest.raises(ValueError, match="can be read"):
+        chat.ask([str(tmp_path / "config.json")], "What is it?")
+    assert len(chat.messages) == 4
 
 
 # The same with mlx-vlm

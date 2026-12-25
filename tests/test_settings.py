@@ -6,7 +6,7 @@ from pathlib import Path
 import pytest
 
 from dotori import settings
-from dotori.cli import arguments
+from dotori.cli import arguments, dropped, get_sight
 
 
 @pytest.fixture(autouse=True)
@@ -143,3 +143,24 @@ def test_the_screen_shows_all_but_the_key():
         screen.at = at
         lines = [line for line, _ in screen.lines(60, 14)]
         assert len(lines) <= 14 and any(line[4:].startswith(screen.names[at]) for line in lines)
+
+
+def test_pictures_come_with_a_question(tmp_path: Path):
+    args = arguments(["--picture", "a.jpg", "--picture", "b.jpg", "What", "is it?"])
+    assert args.picture == ["a.jpg", "b.jpg"] and args.command == "chat"
+    for wrong in (["--picture", "a.jpg"], ["--picture", "a.jpg", "serve"]):
+        with pytest.raises(SystemExit):
+            arguments(wrong)
+
+    assert dropped("What's /picture for?") == ([], "What's /picture for?")
+    assert dropped(r"/picture /tmp/my\ cat.jpg what's it?") == (["/tmp/my cat.jpg"], "what's it?")
+    assert dropped("/picture '/tmp/my cat.jpg'  Who?") == (["/tmp/my cat.jpg"], "Who?")
+    assert dropped("/picture cat.jpg") == (["cat.jpg"], "")
+    with pytest.raises(ValueError, match="FILE"):
+        dropped("/picture ")
+
+    (tmp_path / "vision.safetensors").touch()
+    get_sight(args, tmp_path)
+    args.model = str(tmp_path / "other")
+    with pytest.raises(ValueError, match="needed for pictures"):
+        get_sight(args, tmp_path / "other")

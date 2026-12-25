@@ -1,5 +1,7 @@
 """The server over real HTTP, with an engine that says what the test tells it to."""
 
+import base64
+import io
 import json
 import re
 import threading
@@ -21,6 +23,7 @@ from dotori import settings  # noqa: E402
 from dotori.server import Brain, Server  # noqa: E402
 
 SPECIAL = {256: "<think>", 257: "</think>", 258: "<tool_call>", 259: "</tool_call>"}
+SPECIAL[260] = "<picture>"
 REST = "<parameter=city>\nSeoul\n</parameter>\n</function>\n</tool_call>"
 CALL = f"<tool_call>\n<function=weather>\n{REST}"
 TOOL = {
@@ -67,7 +70,7 @@ class Tokenizer:
 
     def encode(self, text: str, add_special_tokens: bool = True) -> list[int]:
         ids = {text: i for i, text in SPECIAL.items()} if self.marks else {}
-        parts = re.split("(</?think>|</?tool_call>)", text)
+        parts = re.split("(</?think>|</?tool_call>|<picture>)", text)
         return [i for p in parts for i in ([ids[p]] if p in ids else p.encode())]
 
     def apply_chat_template(
@@ -77,7 +80,9 @@ class Tokenizer:
         text = f"{reasoning_effort} {names}\n"
         for m in messages:
             text += f"{m['role']}: {'<think></think>' if m['role'] == 'assistant' else ''}"
-            text += f"{m['content']}{m.get('tool_calls') or ''}\n"
+            parts = m["content"] if isinstance(m["content"], list) else [{"text": m["content"]}]
+            text += "".join(part.get("text", "<picture>") for part in parts)
+            text += f"{m.get('tool_calls') or ''}\n"
         return f"{text}assistant: <think>{'</think>' if reasoning_effort == 'off' else ''}"
 
 
@@ -85,6 +90,7 @@ class Engine:
     """Says `reply`, one token each time `go` allows it."""
 
     step = 16
+    picture_id = 260
 
     def __init__(self) -> None:
         self.reply: list[int] = []
@@ -464,6 +470,55 @@ def test_what_was_read_is_not_read_again(client: Client):
     ask("a third")
     assert ask("one", "ok", "two")[1] == first - 1  # the longer one had to leave
     assert len(client.server.brain.kept) <= module.KEPT
+
+
+def picture(seed: int = 0, width: int = 256, kind: str = "PNG") -> dict[str, Any]:
+    """64 tokens, if 256 wide."""
+    image, out = pytest.importorskip("PIL.Image"), io.BytesIO()
+    image.effect_noise((width, 256), 1 + seed).convert("RGB").save(out, kind)
+    data = base64.b64encode(out.getvalue()).decode()
+    return {"type": "image_url", "image_url": {"url": f"data:image/png;base64,{data}"}}
+
+
+def test_pictures_are_read_and_not_mixed_up(client: Client):
+    def ask(*parts: Any) -> tuple[int, int]:
+        client.engine.says("</think>ok")
+        usage = client.ask([*parts, {"type": "text", "text": "What is it?"}])["usage"]
+        return usage["prompt_tokens"], usage["prompt_tokens_details"]["cached_tokens"]
+
+    words, _ = ask()
+    one, two = picture(1), picture(2)
+    assert ask(one)[0] == words + 64
+    assert ask(one) == (words + 64, words + 63)
+    assert ask(two) == (words + 64, 0)  # as large as the first, but another
+    assert ask(one, two)[0] == words + 128
+
+
+@pytest.mark.parametrize("client", [{"max_prompt": 256}], indirect=True)
+def test_pictures_that_cannot_be_read_are_refused(client: Client):
+    def refused(part: Any, role: str = "user") -> str:
+        answer = client.send({"messages": [{"role": role, "content": [part]}]})
+        error = json.loads(answer.read())["error"]
+        assert answer.status == 400 and error["param"].startswith("messages"), error
+        return error["message"]
+
+    def link(url: Any) -> dict[str, Any]:
+        return {"type": "image_url", "image_url": {"url": url}}
+
+    for url in ("https://example.com/a.png", "file:///etc/passwd", "data:text/html;base64,AA", 7):
+        assert "nothing from the web" in refused(link(url))
+    assert "base64" in refused(link("data:image/png;base64,A"))
+    assert "can be read" in refused(link("data:image/png;base64,AAAA"))
+    assert "of the user" in refused(picture(), "system")
+    assert "at least 288 tokens" in refused(picture(width=1152))
+    text = {"role": "user", "content": [picture(), {"type": "text", "text": "a <picture>"}]}
+    assert "mark" in json.loads(client.send({"messages": [text]}).read())["error"]["message"]
+
+    def missing() -> None:
+        raise ValueError("no vision.safetensors")
+
+    client.server.brain.get_sight = missing
+    assert "no vision.safetensors" in refused(picture())
 
 
 @pytest.mark.parametrize("client", [{"max_prompt": 300}], indirect=True)
