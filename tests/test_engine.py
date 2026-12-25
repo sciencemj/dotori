@@ -16,6 +16,8 @@ import os
 import struct
 import threading
 from collections.abc import Callable, Iterator
+from contextlib import closing
+from copy import deepcopy
 from pathlib import Path
 from typing import Any
 
@@ -191,6 +193,52 @@ def test_reading_at_once_or_one_by_one_and_guessing_or_not_say_the_same(
     state = engine.state()
     assert len(list(engine.stream(text[:200], state, count=1))) == 1
     assert state.n == 200
+
+
+@pytest.mark.parametrize("read", [20, 61, 250, 1500])
+def test_after_an_answer_a_text_goes_on_as_if_there_had_been_none(
+    engine: qwen4_engine.Engine, read: int
+):
+    """The answer writes behind the keys and values of the text. Below 32 tokens it is the first to
+    choose blocks; 61 ends within a block; from 250 the answer needs more room."""
+    engine.ends = set()
+    text = np.random.default_rng(2).integers(1, 256, read + 40).tolist()
+    engine.read(text[:read], state := engine.state(), answer=False)
+    plain = deepcopy(state)
+    wanted = list(engine.stream(text[read : read + 1], deepcopy(state), count=30))
+
+    with state.lend() as lent:
+        assert list(engine.stream(text[read : read + 1], lent, count=30)) == wanted
+    assert lent.n == read + 30 and state.n == read
+    # one that is stopped, and one that fails
+    with state.lend() as lent, closing(engine.stream(text[:1], lent, count=30)) as words:
+        assert len([next(words) for _ in range(9)]) == 9
+    with pytest.raises(OSError), state.lend() as lent:
+        engine.read(text[:7], lent, answer=False)
+        raise OSError
+
+    engine.read(text[read:-1], state, answer=False)
+    engine.read(text[read:-1], plain, answer=False)
+    a, b = (np.array(engine.read(text[-1:], s).astype(mx.float32)) for s in (state, plain))
+    assert (a == b).all()
+
+
+def test_an_answer_needs_no_second_copy_of_a_long_text(engine: qwen4_engine.Engine):
+    engine.ends = set()
+    text = np.random.default_rng(3).integers(1, 256, 6140).tolist()
+    state = engine.state()
+    for i in range(0, 6140, 150):
+        engine.read(text[i : i + 150], state, answer=False)
+    held = sum(a.nbytes for s in state.layers.values() if len(s) == 5 for a in s[:4])
+    for _ in range(2):  # there is room up to 6144; the second answer finds that of the first
+        before = mx.get_active_memory()
+        with state.lend() as lent:
+            assert len(list(engine.stream(text[:1], lent, count=9))) == 9
+            assert mx.get_active_memory() - before < held / 5
+        del lent
+    copy = deepcopy(state)  # what this would notice
+    assert len(list(engine.stream(text[:1], copy, count=9))) == 9
+    assert mx.get_active_memory() - before > held / 2
 
 
 def test_a_closed_engine_gives_its_threads_and_its_memory_back(tmp_path: Path):

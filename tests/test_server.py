@@ -20,6 +20,7 @@ from mlx_lm.tool_parsers import qwen3_coder  # noqa: E402
 
 from dotori import server as module  # noqa: E402
 from dotori import settings, web  # noqa: E402
+from dotori.model import State  # noqa: E402
 from dotori.server import Brain, Server  # noqa: E402
 
 SPECIAL = {256: "<think>", 257: "</think>", 258: "<tool_call>", 259: "</tool_call>"}
@@ -103,7 +104,7 @@ class Engine:
         self.reply = Tokenizer(marks).encode(text)
 
     def state(self) -> Any:
-        return SimpleNamespace(n=0)
+        return State(0)
 
     def read(self, tokens: list[int], state: Any, answer: bool) -> None:
         state.n += len(tokens)
@@ -440,7 +441,7 @@ def test_an_error_of_the_engine_is_told_without_the_conversation(
     client: Client, monkeypatch: pytest.MonkeyPatch, capfd: pytest.CaptureFixture[str]
 ):
     def fails(ids: Any, *_: Any) -> None:
-        raise OSError(bytes(client.server.brain.kept.popitem()[0]).decode())
+        raise OSError(bytes(next(iter(client.server.brain.kept))).decode())
 
     monkeypatch.setattr(client.engine, "stream", fails)
     assert client.ask(status=500)["error"]["type"] == "server_error"
@@ -448,6 +449,7 @@ def test_an_error_of_the_engine_is_told_without_the_conversation(
     assert '"server_error"' in answer.read().decode().split("\n\n")[-2]
     log = capfd.readouterr().err
     assert "OSError" in log and "Hello" not in log
+    assert not client.server.brain.kept
 
 
 def test_what_was_read_is_not_read_again(client: Client):

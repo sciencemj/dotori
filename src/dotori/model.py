@@ -12,7 +12,10 @@ are stored as one, which gives the same numbers in a third of the steps."""
 # pyright: reportUnknownVariableType=false, reportUnknownArgumentType=false
 # pyright: reportUnknownParameterType=false, reportUnknownLambdaType=false
 
+import copy
 import math
+from collections.abc import Iterator
+from contextlib import contextmanager
 from typing import Any
 
 import mlx.core as mx
@@ -97,6 +100,24 @@ class State:
         # recurrent: tail of the convolution, memory; attention: see `recall`
         self.layers: dict[int, list[Any]] = {}
         self.words: mx.array | None = None  # tail of the n-gram layer's convolution
+
+    @contextmanager
+    def lend(self) -> Iterator["State"]:
+        """A state for an answer, which goes on from here and is then dropped. A copy would do too,
+        but MLX copies all keys and values once one of them is written: 1.3 GB after 56,000 tokens.
+        They need no copy, since an answer only writes behind them: what is lent has them until it
+        ends, and this state cannot be used meanwhile. What the answer wrote is not looked at (`n`
+        and the number of blocks stay) and is written over later."""
+        lent = copy.copy(self)
+        lent.layers = {i: [*s] for i, s in self.layers.items()}
+        shared = [(s, lent.layers[i]) for i, s in self.layers.items() if len(s) == 5]
+        for mine, _ in shared:
+            mine[:4] = [None] * 4  # MLX writes in place only what has a single owner
+        try:
+            yield lent
+        finally:
+            for mine, theirs in shared:
+                mine[:4], theirs[:4] = theirs[:4], [None] * 4
 
 
 class Qwen4:

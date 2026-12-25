@@ -435,7 +435,7 @@ class Brain:
         try:
             state = self.read(job)
             count, start = 0, time.perf_counter()
-            with closing(self.say(job, state)) as tokens:
+            with state.lend() as lent, closing(self.say(job, lent)) as tokens:
                 for token in tokens:
                     count += 1
                     if count == 1:
@@ -444,6 +444,7 @@ class Brain:
                         job.speed = (count - 1) / (time.perf_counter() - start)
                     job.out.put(token)
         except Exception as error:
+            self.kept.clear()  # the keys and values it was lent may be broken too
             job.out.put(error)
         else:
             job.out.put(None)
@@ -452,9 +453,10 @@ class Brain:
         return self.closing or job.gone.is_set()
 
     def read(self, job: Job) -> Any:
-        """A state that has read the prompt but for its last token. What was read is kept, for the
-        next question of the same conversation: a state cannot go back, so work goes on from a
-        copy. All kept states together hold no more tokens than the longest prompt."""
+        """A state that has read the prompt but for its last token. It is kept for the next question
+        of the same conversation: a state cannot go back, so the answer goes on from a lent one,
+        and that question from a copy. All kept states together hold no more tokens than the
+        longest prompt."""
         ids, step = tuple(job.ids[:-1]), self.engine.step
         known = max((k for k in self.kept if k == ids[: len(k)]), key=len, default=())
         state = self.kept.pop(known, None)
@@ -473,7 +475,7 @@ class Brain:
             self.engine.read(list(ids[i : i + step]), state, answer=False)
         if state.n:
             self.kept[ids[: state.n]] = state
-        return copy.deepcopy(state)
+        return state
 
     def say(self, job: Job, state: Any) -> Iterator[int]:
         ids, force, count = job.ids[-1:], job.force, job.limit
