@@ -163,6 +163,8 @@ def test_only_a_single_word_is_a_command():
     assert arguments(["serve", "me", "tea"]).command == "chat"
     assert arguments(["settings?"]).command == "chat"
     assert arguments(["settings"]).command == "settings"
+    assert arguments(["setup"]).command == "setup"
+    assert arguments(["setup", "help"]).command == "chat"
     with pytest.raises(SystemExit):  # it would not be saved
         arguments(["settings", "--think", "off"])
 

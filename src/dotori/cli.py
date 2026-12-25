@@ -1,4 +1,4 @@
-"""Talk to Qwen4-35B-A3B in the terminal:   dotori ["a question" | serve | settings]"""
+"""Talk to Qwen4-35B-A3B in the terminal:   dotori ["a question" | serve | settings | setup]"""
 
 import argparse
 import os
@@ -179,7 +179,8 @@ def arguments(given: list[str] | None = None) -> Any:
         "question",
         nargs="*",
         help="one question; without it, a conversation. The single word `serve` starts a server "
-        "with an OpenAI-style API, and `settings` opens the settings",
+        "with an OpenAI-style API, `settings` opens the settings, and `setup` asks for the most "
+        "important ones step by step",
     )
     parser.add_argument(
         "--picture",
@@ -208,10 +209,10 @@ def arguments(given: list[str] | None = None) -> Any:
     parser.add_argument("--max-prompt", help=argparse.SUPPRESS)  # see settings.OLD
     args: Any = parser.parse_args(given)
     word = args.question[0] if len(args.question) == 1 else ""
-    args.command = word if word in ("serve", "settings") else "chat"
+    args.command = word if word in ("serve", "settings", "setup") else "chat"
     if args.picture and (args.command != "chat" or not args.question):
         parser.error("--picture needs a question; in a conversation write /picture FILE question")
-    if args.command == "settings":
+    if args.command in ("settings", "setup"):
         if any(getattr(args, name) != value for name, value in values.items()):
             parser.error("a flag counts for one run; change it on the settings screen instead")
         return args
@@ -237,9 +238,10 @@ def dropped(line: str) -> tuple[list[str], str]:
 
 def main() -> None:
     args = arguments()
+    on_screen = sys.stdin.isatty() and sys.stdout.isatty()
+    if args.command in ("settings", "setup") and not on_screen:
+        sys.exit(f"This needs a terminal. The file with the settings is {settings.path()}")
     if args.command == "settings":
-        if not (sys.stdin.isatty() and sys.stdout.isatty()):
-            sys.exit(f"The settings screen needs a terminal. The file is {settings.path()}")
         from dotori.screens import Settings
 
         Settings().run()
@@ -247,6 +249,16 @@ def main() -> None:
     if (sys.platform, platform.machine()) != ("darwin", "arm64"):
         sys.exit("This needs a Mac with Apple Silicon.")
 
+    new = args.command == "chat" and not args.model and not settings.path().exists()
+    if args.command == "setup" or (new and on_screen):
+        from dotori.screens import Setup
+
+        done = Setup().run()
+        if done != "start":
+            saved = f"Saved in {settings.path()}. `dotori` starts a conversation."
+            print(saved if done else "Nothing was saved or downloaded.")
+            return
+        args = arguments([] if args.command == "setup" else None)
     if args.command == "serve":
         from dotori.server import serve
 

@@ -3,6 +3,7 @@ on the SSD, and memory is the store for those used last."""
 
 import math
 import os
+import shutil
 import subprocess
 from pathlib import Path
 from typing import Any
@@ -61,6 +62,7 @@ class Burrow[Result](App[Result]):
 
     ENABLE_COMMAND_PALETTE = False
     HORIZONTAL_BREAKPOINTS = [(0, "-narrow"), (76, "-wide")]
+    VERTICAL_BREAKPOINTS = [(0, "-low"), (30, "-high")]
     CSS = f"""
     Screen {{ background: {SOIL}; color: {INK}; }}
     #title {{ padding: 1 2 0 2; color: {SOFT}; }}
@@ -289,3 +291,186 @@ class Settings(Burrow[None]):
     def on_input_submitted(self) -> None:
         if self.change(self.edit.value):
             self.close()
+
+
+SPARING = 3.0  # GB for experts: 1.5 GB less in all, answers were 12 to 16% slower than with 4.5
+STEPS = {
+    "The model": "The model takes 32 GB. Most of that are its 10,240 experts, the acorns: they "
+    "stay buried on the SSD, and only those that are needed are dug up.",
+    "Memory": "The experts used last stay in memory, the store. The larger it is, the less has to "
+    "be dug up again. In brackets: what all of dotori takes.",
+    "Length of a conversation": "How much the model remembers of a conversation, with its answers. "
+    "1,000 tokens are about two pages of English.",
+    "Thinking": "How long the model thinks before it answers. In a conversation /think changes it.",
+    "All set": "\n\n`dotori settings` changes this later. `dotori serve` is for other programs.",
+}
+LENGTHS = {16000: "a long chat", 64000: "about 120 pages", 128000: "about 250 pages"}
+EFFORTS = {
+    "off": "answers at once",
+    "low": "a short thought first",
+    "high": "longer, for harder questions",
+    "xhigh": "as long as it likes; that can take minutes",
+}
+
+
+def downloaded() -> bool:
+    from huggingface_hub import try_to_load_from_cache
+
+    from dotori.cli import REPO
+
+    return isinstance(try_to_load_from_cache(REPO, "experts.bin"), str)
+
+
+def free_gb() -> float:
+    """The room on the disk that a download goes to."""
+    from huggingface_hub.constants import HF_HUB_CACHE
+
+    folder = Path(HF_HUB_CACHE).absolute()
+    while not folder.exists():
+        folder = folder.parent
+    return shutil.disk_usage(folder).free / 1e9
+
+
+class Setup(Burrow[str]):
+    """The first settings, one question after the other. Gives "start" or "saved"; None: the user
+    left, and nothing was saved."""
+
+    BINDINGS = [Binding("escape,left", "back"), Binding("q", "quit")]
+    CSS = f"""{Burrow.CSS}
+    #head {{ layout: horizontal; height: 9; padding: 1 2 0 2; }}
+    #acorn {{ width: 19; }}
+    #title {{ width: 1fr; padding: 2 0 0 0; }}
+    .-low #head {{ height: 4; }}
+    .-low #acorn {{ display: none; }}
+    .-low #title {{ padding: 0; }}
+    .-low #store {{ padding: 0 2; }}
+    #about {{ padding: 1 2; height: auto; }}
+    #list, #list:focus {{ height: auto; padding: 0 1; }}
+    #edit, #edit:focus {{ margin: 0 2; }}
+    #note {{ padding: 0 2; margin: 0; }}
+    #store {{ height: 1fr; }}
+    """
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.values, _ = settings.load()
+        self.step = 0
+        self.ways: list[dict[str, Any] | str] = []  # what each choice sets, or else does
+        if not settings.path().exists() and settings.tight(self.values):
+            self.values["pool_gb"] = SPARING
+
+    def compose(self) -> ComposeResult:
+        with Container(id="head"):
+            yield Static(acorn(), id="acorn")
+            yield Static(id="title")
+        yield Static(id="about")
+        yield OptionList(id="list")
+        yield Input(id="edit", placeholder="The folder; it can be dropped here")
+        yield Static(id="note")
+        yield Static(id="store")
+        yield Static(id="keys")
+
+    def on_mount(self) -> None:
+        self.list, self.edit = self.query_one(OptionList), self.query_one(Input)
+        self.ask()
+
+    def choices(self) -> dict[str, dict[str, Any] | str]:
+        v = self.values
+        if self.step == 0:
+            free = free_gb()
+            get = f"Download it, once ({free:.0f} GB are free on this disk)"
+            if downloaded():
+                get = "Use the one that was downloaded before"
+            elif free < 33:
+                get = f"Download it: needs 33 GB, but only {free:.0f} GB are free on this disk"
+            keep = {f"Use {v['model']}": {"model": v["model"]}} if v["model"] else {}
+            way: dict[str, Any] | str = "full" if get.startswith("Download it:") else {"model": ""}
+            return {**keep, get: way, "It is on this Mac: name the folder": "type"}
+        if self.step == 1:
+            fast = settings.SETTINGS["pool_gb"].default
+            ways = {f"Fast: {fast} GB of experts": fast, f"Sparing: {SPARING} GB, slower": SPARING}
+            return self.numbers("pool_gb", ways)
+        if self.step == 2:
+            return self.numbers("context", {f"{n:,} tokens, {x}": n for n, x in LENGTHS.items()})
+        if self.step == 3:
+            return {f"{how:6} {about}": {"think": how} for how, about in EFFORTS.items()}
+        return {"Save, and start to talk": "start", "Only save": "saved"}
+
+    def numbers(self, name: str, ways: dict[str, Any]) -> dict[str, dict[str, Any] | str]:
+        """The choices for a number, and what it is now if that is another one."""
+        now = self.values[name]
+        if now not in ways.values():
+            ways = {f"As it is now: {settings.shown(name, now)}": now, **ways}
+        most = {n: settings.memory(self.values | {name: n}) for n in ways.values()}
+        end = "{0:.1f} to {1:.1f} GB" if name == "pool_gb" else "up to {1:.1f} GB"
+        return {f"{words} ({end.format(*most[n])})": {name: n} for words, n in ways.items()}
+
+    def ask(self) -> None:
+        title, about = list(STEPS.items())[self.step]
+        done = Text("🌰" * (self.step + 1)).append(" ·" * (len(STEPS) - 1 - self.step), SOFT)
+        self.tell("#title", done.append(f"\n\n{title}", f"bold {INK}"))
+        if self.step == len(STEPS) - 1:
+            names = ("model", "pool_gb", "context", "think")
+            rows = [(settings.SETTINGS[n].label, settings.shown(n, self.values[n])) for n in names]
+            about = "\n".join(f"{label:22}{value}" for label, value in rows) + about
+        self.tell("#about", about)
+        self.tell("#note", "")
+        choices = self.choices()
+        self.ways = list(choices.values())
+        self.list.set_options([Text(words) for words in choices])
+        same = [isinstance(w, dict) and w.items() <= self.values.items() for w in self.ways]
+        self.list.highlighted = same.index(True) if True in same else 0
+        back = "esc back" if self.step else "esc quit"
+        self.tell("#keys", f"↑↓ choose   ⏎ next   {back}")
+
+    def on_option_list_option_highlighted(self) -> None:
+        way = self.ways[self.list.highlighted or 0]
+        values = self.values | (way if isinstance(way, dict) else {})
+        self.tell("#store", store(values) if self.step else "")
+
+    def on_option_list_option_selected(self) -> None:
+        way = self.ways[self.list.highlighted or 0]
+        if isinstance(way, dict):
+            self.go_on(way)
+        elif way == "type":
+            self.list.disabled = True
+            self.edit.add_class("open")
+            self.edit.focus()
+            self.tell("#keys", "⏎ next   esc back")
+        elif way == "full":
+            self.tell("#note", "Make room for it first, or name a folder that holds the model.")
+        else:
+            try:
+                settings.save(self.values)
+            except OSError as error:
+                self.tell("#note", f"Not saved: {error}")
+            else:
+                self.exit(way)
+
+    def go_on(self, new: dict[str, Any]) -> None:
+        self.values |= new
+        self.step += 1
+        self.ask()
+
+    def close(self) -> None:
+        self.edit.remove_class("open")
+        self.list.disabled = False
+        self.list.focus()
+
+    def on_input_submitted(self) -> None:
+        try:
+            folder = settings.check("model", self.edit.value or "?")
+        except ValueError as error:
+            return self.tell("#note", f"It {error}.")
+        self.close()
+        self.go_on({"model": folder})
+
+    def action_back(self) -> None:
+        if self.edit.has_class("open"):
+            self.close()
+            self.ask()
+        elif self.step:
+            self.step -= 1
+            self.ask()
+        else:
+            self.exit()

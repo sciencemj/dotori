@@ -2,6 +2,7 @@
 
 import json
 import os
+import re
 import tempfile
 from dataclasses import dataclass
 from ipaddress import IPv4Address
@@ -129,6 +130,8 @@ def check(name: str, value: Any) -> Any:
         return text
     if isinstance(s.default, str):
         if name == "model" and text:
+            if not Path(text).expanduser().exists():  # as a terminal writes a folder dropped there
+                text = re.sub(r"\\(.)", r"\1", text.strip("'\""))
             text = str(Path(text).expanduser().absolute())
             if not Path(text, "experts.bin").is_file():
                 raise ValueError("must be a folder with the model (experts.bin)")
