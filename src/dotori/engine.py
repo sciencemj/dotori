@@ -554,6 +554,7 @@ class Engine:
         m, S = self.model, len(tokens)
         few, each = S <= FEW, 1 < S <= FEW
         steps: dict[int, list[mx.array]] = {}
+        state.steps = None  # 30 MB a token, to go before the new ones come
         do = self.fast if few else self.plain
         numbers, at, places = self.numbers(tokens), mx.array(state.at), state.places
         shown = any(isinstance(t, Spot) for t in tokens)
