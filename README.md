@@ -220,7 +220,8 @@ It also remembers a conversation in 8 bits instead of 16 (`kv_bits`), which save
 
 - Videos.
 - More than one answer at a time.
-- Conversations above 80,000 tokens were not tried. Memory grows with the length.
+- Conversations above 128,000 tokens were not tried. That long, with `pool_gb` 4, it took 9.8 GB, and a Mac with 16 GB
+  where other programs were busy had to swap: reading slowed down from 380 to 70 tokens/s.
 
 ## Thanks
 

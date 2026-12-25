@@ -137,7 +137,7 @@ def sampling(values: Any, thinking: bool) -> tuple[float, float]:
 
 def memory(values: dict[str, Any]) -> tuple[float, float]:
     """About how many GB the whole program takes: for a short question, and at most, when a
-    conversation is as long as `context`. Fits what was measured from 4,000 to 80,000 tokens,
+    conversation is as long as `context`. Fits what was measured from 4,000 to 128,000 tokens,
     with answers in between, to about 0.1 GB; read in one go they took up to 0.4 GB less."""
     pool, draft = values["pool_gb"], values["draft"] == "on"
     token = 22e-6 if values["kv_bits"] == "8" else 33e-6
