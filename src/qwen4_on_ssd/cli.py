@@ -1,4 +1,4 @@
-"""Talk to Qwen4-35B-A3B in the terminal:   qwen4-on-ssd ["a question"]"""
+"""Talk to Qwen4-35B-A3B in the terminal:   qwen4-on-ssd ["a question" | serve | settings]"""
 
 import argparse
 import copy
@@ -10,11 +10,15 @@ from ctypes import CDLL, c_uint64
 from pathlib import Path
 from typing import Any
 
+from qwen4_on_ssd import settings
+
 REPO = "sciencemj/Qwen4-35B-A3B-4bit-on-ssd"
 GREY, PLAIN = ("\033[90m", "\033[0m") if sys.stdout.isatty() else ("", "")
 
 
-def download() -> Path:
+def model_folder(args: Any) -> Path:
+    if args.model:
+        return Path(args.model)
     from huggingface_hub import snapshot_download
 
     # The engine cannot read pictures or draft words yet: leave out the weights for that.
@@ -29,15 +33,17 @@ def memory_gb() -> float:
 
 
 class Chat:
-    def __init__(self, folder: Path, effort: str, limit: int):
+    def __init__(self, args: Any):
         from mlx_lm.sample_utils import make_sampler
         from mlx_lm.utils import load_tokenizer
 
         from qwen4_on_ssd.engine import Engine
 
-        self.engine, self.tokenizer = Engine(folder), load_tokenizer(folder)
-        self.effort, self.limit = effort, limit
-        self.pick = make_sampler(temp=1.0, top_p=0.95, top_k=20)  # as Qwen recommends
+        folder = model_folder(args)
+        self.engine = Engine(folder, args.pool_gb, fast_gpu=args.fast_gpu == "on")
+        self.tokenizer = load_tokenizer(folder)
+        self.effort, self.limit = args.think, args.max_tokens
+        self.pick = make_sampler(args.temperature, args.top_p, top_k=args.top_k)
         self.messages: list[dict[str, str]] = []
         self.read: list[int] = []  # what `state` has read: the talk up to the last question
         self.state = self.engine.state()
@@ -94,19 +100,60 @@ class Chat:
         self.messages.append({"role": "assistant", "content": said.strip()})
 
 
-def main() -> None:
+def arguments(given: list[str] | None = None) -> Any:
+    """The settings, from the flags first and then from the file, and what to do with them."""
+    values, wrong = settings.load()
     parser = argparse.ArgumentParser(
-        prog="qwen4-on-ssd", description="Qwen4-35B-A3B on a Mac in about 6.5 GB of memory."
+        prog="qwen4-on-ssd",
+        description="Qwen4-35B-A3B on a Mac in about 6.5 GB of memory.",
+        epilog="The flags count for one run; `qwen4-on-ssd settings` changes them for good.",
     )
-    parser.add_argument("question", nargs="*", help="one question; without it, a conversation")
-    parser.add_argument("--model", type=Path, help="folder of the model (else: download, 31 GB)")
-    parser.add_argument("--think", choices=["off", "low", "high", "xhigh"], default="low")
-    parser.add_argument("--max-tokens", type=int, default=8192, help="longest answer")
-    args: Any = parser.parse_args()
+    parser.add_argument(
+        "question",
+        nargs="*",
+        help="one question; without it, a conversation. The single word `serve` starts a server "
+        "with an OpenAI-style API, and `settings` opens the settings",
+    )
+    for title, group in settings.GROUPS.items():
+        flags = parser.add_argument_group(title.lower())
+        for name, setting in group.items():
+
+            def value(text: str, name: str = name) -> Any:
+                try:
+                    return settings.check(name, text)
+                except ValueError as error:
+                    raise argparse.ArgumentTypeError(str(error)) from None
+
+            flags.add_argument(
+                f"--{name.replace('_', '-')}",
+                type=value,
+                default=values[name],
+                metavar="|".join(setting.choices) or ("N" if setting.high else name.upper()),
+                help=setting.about,
+            )
+    args: Any = parser.parse_args(given)
+    word = args.question[0] if len(args.question) == 1 else ""
+    args.command = word if word in ("serve", "settings") else "chat"
+    if args.command == "settings":
+        if any(getattr(args, name) != value for name, value in values.items()):
+            parser.error("a flag counts for one run; change it on the settings screen instead")
+    elif wrong:  # never start without, say, the API key that the file was meant to ask for
+        parser.error(f"{settings.path()}: {'; '.join(wrong)}. `qwen4-on-ssd settings` mends it")
+    return args
+
+
+def main() -> None:
+    args = arguments()
+    if args.command == "settings":
+        if not (sys.stdin.isatty() and sys.stdout.isatty()):
+            sys.exit(f"The settings screen needs a terminal. The file is {settings.path()}")
+        return settings.show()
     if (sys.platform, platform.machine()) != ("darwin", "arm64"):
         sys.exit("This needs a Mac with Apple Silicon.")
 
-    chat = Chat(args.model or download(), args.think, args.max_tokens)
+    if args.command == "serve":
+        sys.exit("The server comes with the next commit.")
+    chat = Chat(args)
     if args.question:
         return chat.answer(" ".join(args.question))
     print(f"{GREY}Ctrl-C stops an answer, Ctrl-D ends.{PLAIN}\n")

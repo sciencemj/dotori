@@ -1,0 +1,138 @@
+"""The settings: their file, the flags, and the screen without a terminal."""
+
+import json
+from pathlib import Path
+
+import pytest
+
+from qwen4_on_ssd import settings
+from qwen4_on_ssd.cli import arguments
+
+
+@pytest.fixture(autouse=True)
+def file(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path))
+    return settings.path()
+
+
+def write(file: Path, text: str) -> None:
+    file.parent.mkdir(exist_ok=True)
+    file.write_text(text)
+
+
+def press(screen: settings.Screen, *keys: str) -> None:
+    for key in keys:
+        assert screen.press(key)
+
+
+def go_to(screen: settings.Screen, name: str) -> None:
+    while screen.names[screen.at] != name:
+        press(screen, "down")
+
+
+def test_only_changes_are_saved_and_only_the_user_can_read_them(file: Path):
+    values, wrong = settings.load()
+    assert wrong == [] and values["port"] == 8435 and values["host"] == "127.0.0.1"
+    write(file, "{}")
+    file.chmod(0o644)
+    settings.save(values | {"port": 9000, "api_key": "secret"})
+    assert json.loads(file.read_text()) == {"port": 9000, "api_key": "secret"}
+    assert file.stat().st_mode & 0o777 == 0o600
+    assert [f.name for f in file.parent.iterdir()] == [file.name]
+    assert settings.load() == (values | {"port": 9000, "api_key": "secret"}, [])
+
+
+@pytest.mark.parametrize(
+    ("name", "value"),
+    [
+        ("port", 0),
+        ("port", "80a"),
+        ("port", "80.5"),
+        ("temperature", "nan"),
+        ("temperature", 2.1),
+        ("pool_gb", 1),
+        ("think", "medium"),
+        ("fast_gpu", "maybe"),
+        ("host", "example.com"),
+        ("host", ""),
+        ("api_key", "two words"),
+        ("model", "/nowhere"),
+    ],
+)
+def test_wrong_values_are_refused(name: str, value: object):
+    with pytest.raises(ValueError, match="must be"):
+        settings.check(name, value)
+
+
+def test_values_are_read_as_what_they_are(tmp_path: Path):
+    assert settings.check("port", " 9000 ") == 9000
+    assert settings.check("temperature", "0") == 0
+    assert settings.check("host", "localhost") == "127.0.0.1"
+    assert settings.check("model", "") == ""
+    (tmp_path / "experts.bin").touch()
+    assert settings.check("model", str(tmp_path)) == str(tmp_path)
+
+
+@pytest.mark.parametrize("text", ["{", "[]", '{"port": 0}', '{"prot": 1}', '{"api_key": null}'])
+def test_nothing_starts_with_a_broken_file_but_the_screen_opens(
+    file: Path, text: str, capsys: pytest.CaptureFixture[str]
+):
+    write(file, text)
+    with pytest.raises(SystemExit):
+        arguments(["serve"])
+    assert str(file) in capsys.readouterr().err
+    assert arguments(["settings"]).command == "settings"
+    screen = settings.Screen()
+    assert "The file" in screen.note and screen.values["port"] == 8435
+    assert file.read_text() == text
+
+
+def test_flags_go_before_the_file_and_the_file_before_the_defaults(file: Path):
+    write(file, '{"think": "high", "port": 9000}')
+    args = arguments(["--port", "9001", "serve"])
+    assert (args.command, args.port, args.think, args.top_k) == ("serve", 9001, "high", 20)
+
+
+def test_only_a_single_word_is_a_command():
+    assert arguments([]).command == "chat"
+    assert arguments(["serve", "me", "tea"]).command == "chat"
+    assert arguments(["settings?"]).command == "chat"
+    assert arguments(["settings"]).command == "settings"
+    with pytest.raises(SystemExit):  # it would not be saved
+        arguments(["settings", "--think", "off"])
+
+
+def test_the_screen_changes_checks_and_saves(file: Path):
+    screen = settings.Screen()
+    go_to(screen, "think")
+    press(screen, "right")
+    assert json.loads(file.read_text()) == {"think": "high"}
+    press(screen, "left", "left")
+    assert screen.values["think"] == "off"
+    press(screen, "d")
+    assert json.loads(file.read_text()) == {}
+
+    go_to(screen, "port")
+    press(screen, "enter", "\x15", *"99999", "enter")
+    assert "from 1 to 65535" in screen.note and screen.typed == "99999"
+    press(screen, "back", "enter")
+    assert screen.values["port"] == 9999 and screen.typed is None
+    press(screen, "enter", "1", "esc")
+    assert screen.values["port"] == 9999
+    assert not screen.press("q")
+
+
+def test_the_screen_shows_all_but_the_key():
+    screen = settings.Screen()
+    go_to(screen, "api_key")
+    press(screen, "enter", *"sk-quiet")
+    assert "sk-quiet" not in str(screen.lines(80, 40)) and "••••••••" in str(screen.lines(80, 40))
+    press(screen, "enter")
+    text = "\n".join(line for line, _ in screen.lines(80, 40))
+    assert screen.values["api_key"] == "sk-quiet"
+    assert "sk-quiet" not in text and "set (hidden)" in text
+    assert all(name in text for name in settings.SETTINGS)
+    for at in range(len(screen.names)):  # a low window still shows the line that is chosen
+        screen.at = at
+        lines = [line for line, _ in screen.lines(60, 14)]
+        assert len(lines) <= 14 and any(line[4:].startswith(screen.names[at]) for line in lines)
