@@ -39,6 +39,7 @@ from dotori.model import FEW, Qwen4, State, groups, multipliers
 from dotori.pictures import Picture, Spot, positions, see
 
 THREADS = 8
+CLEAR = 0.1  # see `Engine.expect`
 DESK = 128  # from this many tokens at once, a layer's experts are laid out in order (see Pool.desk)
 AHEAD = 512  # and from this many, nearly every expert is needed: read the next layer meanwhile
 
@@ -645,10 +646,14 @@ class Engine:
         return mx.array(np.array(slots, np.uint32).reshape(chosen.shape)), guess
 
     def expect(self, layer: int, guess: mx.array) -> None:
-        """Read what a layer will probably choose, behind everything that is needed now."""
-        top = self.model.top
-        likely = np.argpartition(-np.array(guess)[0], top - 1, axis=-1)[:, :top]
-        self.pool.place(layer, likely.ravel().tolist(), priority=1)
+        """Read what a layer will probably choose, behind everything that is needed now: those of
+        the first 8 that are clearly ahead of the ninth. The others are right only half of the time.
+        Without them the SSD reads a quarter less, and the answers are about as fast."""
+        top, scores = self.model.top, np.array(guess)[0]
+        best = np.argpartition(-scores, top, axis=-1)[:, : top + 1]
+        found = np.take_along_axis(scores, best, axis=-1)
+        clear = found > found.min(axis=-1, keepdims=True) + CLEAR
+        self.pool.place(layer, best[clear].tolist(), priority=1)
 
     def many(self, layer: int, x: mx.array, share: mx.array, chosen: np.ndarray) -> mx.array:
         """Many tokens: their experts' answers, weighed and added up. Rows are sorted by expert."""
