@@ -1,12 +1,13 @@
 // When does the GPU work for this process? Every Metal command buffer is asked for the time it was handed over, begun
-// and finished, on the clock of Python's perf_counter. timeline.py builds and loads this.
+// and finished, on the clock of Python's perf_counter, and which thread handed it over. timeline.py builds and loads this.
 #import <Metal/Metal.h>
 #import <mach/mach_time.h>
 #import <objc/runtime.h>
+#import <pthread.h>
 #import <stdatomic.h>
 
 enum { MOST = 1 << 20 };
-static double spans[MOST][3];  // seconds: handed over, begun, finished
+static double spans[MOST][4];  // seconds: handed over, begun, finished; thread
 static atomic_int count;
 static void (*commit)(id, SEL);
 
@@ -19,7 +20,10 @@ static double seconds(void) {
 static void spy(id<MTLCommandBuffer> buffer, SEL name) {
     int i = atomic_fetch_add(&count, 1);
     if (i < MOST) {
+        uint64_t thread;
+        pthread_threadid_np(NULL, &thread);
         spans[i][0] = seconds();
+        spans[i][3] = thread;
         [buffer addCompletedHandler:^(id<MTLCommandBuffer> b) {
           spans[i][1] = b.GPUStartTime;
           spans[i][2] = b.GPUEndTime;
