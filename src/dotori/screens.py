@@ -193,7 +193,7 @@ class Settings(Told, Screen[None]):
     def row(self, name: str) -> Text:
         s, value = settings.SETTINGS[name], self.values[name]
         text = settings.shown(name, value)
-        if name == "model" and value:
+        if name in ("model", "matrices") and value:
             text = Path(value).name
         row = Text(no_wrap=True, overflow="ellipsis")
         row.append("• ", LIGHT if value != s.default else FREE)
@@ -232,7 +232,7 @@ class Settings(Told, Screen[None]):
             return
         s = settings.SETTINGS[name]
         text = Text.assemble((s.label, "bold"), f"\n\n{s.about[0].upper()}{s.about[1:]}.\n")
-        if name == "model" and self.values[name]:
+        if name in ("model", "matrices") and self.values[name]:
             text.append(f"\nNow {self.values[name]}")
         if s.choices:
             text.append(f"\nOne of {', '.join(s.choices)}")

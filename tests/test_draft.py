@@ -223,3 +223,59 @@ def test_mlx_vlm_guesses_the_same(guessing: Engine):
         _, want = other._forward_hidden(x.reshape(1, 1, D), here, mx.array([[token]]), cache)
         got = mine.read([token], here, i)[2]
         assert np.abs(np.array(got - want)).max() < 1e-3 * np.array(want).std(), i
+
+
+def test_better_matrices_take_the_place_of_those_in_the_folder(
+    guessing: Engine, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    """The same as if they stood in the folder; that stays as it is."""
+    names = [
+        "model.embed_tokens",
+        "lm_head",
+        "model.layers.0.mlp.shared_expert.up_proj",
+        "model.layers.3.self_attn.q_proj",
+        "mtp.fc_hidden",
+    ]
+    files = {
+        n: dict(mx.load(str(tmp_path / n))) for n in ("model-1.safetensors", "mtp.safetensors")
+    }
+    better = dict[str, Any]()
+    for name in names:
+        old = files["mtp.safetensors" if name.startswith("mtp.") else "model-1.safetensors"]
+        (rows, _), width = old[f"{name}.weight"].shape, 8 * old[f"{name}.weight"].shape[1]
+        parts = zip(("weight", "scales", "biases"), quantized(rows, width), strict=True)
+        better |= {f"{name}.{kind}": part for kind, part in parts}
+    mx.save_safetensors(str(tmp_path / "better.safetensors"), better)
+    whole = tmp_path / "whole"
+    whole.mkdir()
+    for name in ("config.json", "experts.bin"):
+        (whole / name).symlink_to(tmp_path / name)
+    for name, old in files.items():
+        mx.save_safetensors(str(whole / name), {k: better.get(k, v) for k, v in old.items()})
+
+    monkeypatch.setattr(drafting, "SURE", 0)
+    text, said, guesses = random(60), [], []
+    size = guessing.pool.slots * guessing.pool.bytes / 1e9
+    for folder, matrices in (
+        (whole, None),
+        (tmp_path, tmp_path / "better.safetensors"),
+        (tmp_path, None),
+    ):
+        with closing(Engine(folder, size, matrices=matrices)) as made:
+            said.append(np.array(made.read(text, made.state()).astype(mx.float32)))
+            made.ends = set()
+            list(made.stream(text, count=5))
+            assert made.draft
+            made.draft.start()
+            hidden = mx.ones((1, 1, WIDE), mx.bfloat16)
+            guesses.append(np.array(made.draft.read([5], hidden, 0)[2].astype(mx.float32)))
+    assert (said[0] == said[1]).all() and (guesses[0] == guesses[1]).all()
+    assert (said[0] != said[2]).any() and (guesses[0] != guesses[2]).any()
+
+    for wrong in (
+        {"lm_hat.weight": better["lm_head.weight"]},
+        {"lm_head.weight": mx.zeros((2, 2))},
+    ):
+        mx.save_safetensors(str(tmp_path / "wrong.safetensors"), wrong)
+        with pytest.raises(ValueError, match="not for this model: see lm_h"):
+            Engine(tmp_path, size, matrices=tmp_path / "wrong.safetensors")

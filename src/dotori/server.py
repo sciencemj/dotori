@@ -750,6 +750,7 @@ def serve(args: Any) -> None:
             kv_bits=int(args.kv_bits),
             draft=args.draft == "on",
             turbo=turbo(args),
+            matrices=args.matrices,
         ),
         load_tokenizer(folder),
         args,

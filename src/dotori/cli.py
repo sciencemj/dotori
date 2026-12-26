@@ -55,6 +55,8 @@ def turbo_mode(engine: Any) -> str:
     if not engine.turbo:
         return "turbo mode off"
     but = f", but the GPU stops at every layer: {engine.trouble}" if engine.trouble else ""
+    if engine.turbo.experts < 8 and not engine.matrices:
+        but += ", with 8 experts: fewer need the calibrated matrices"
     return f"turbo mode on{but}"
 
 
@@ -76,6 +78,7 @@ class Chat:
             kv_bits=int(args.kv_bits),
             draft=args.draft == "on",
             turbo=turbo(args),
+            matrices=args.matrices,
         )
         self.tokenizer = load_tokenizer(folder)
         self.rule = no_stray_chinese(self.tokenizer.get_vocab())

@@ -41,6 +41,8 @@ def guessing(guessing_exactly: Engine) -> Engine:  # noqa: F811
     """With the numbers of the real model, bfloat16: see `Engine.layers`."""
     for table in (guessing_exactly.embed, guessing_exactly.words):
         table.start = partial(Table.start, table)  # type: ignore[method-assign]
+    # some file without matrices for the draft: with fewer than all experts there must be one
+    guessing_exactly.matrices = guessing_exactly.folder / "model-1.safetensors"
     return guessing_exactly
 
 
@@ -256,3 +258,11 @@ def test_the_settings_switch_all_of_it_and_each_part():
     assert of(turbo_nonstop="off", turbo_experts="6") == Turbo(nonstop=False, experts=6)
     assert of(turbo_nearby="off", turbo_trims="off") == Turbo(nearby=False, trims=False)
     assert of(turbo_short="off") == Turbo(short=False)
+
+
+def test_fewer_experts_run_only_with_the_better_matrices(guessing: Engine):
+    guessing.tune(Turbo(experts=1))
+    assert guessing.quick[0]["run"] == 1
+    guessing.matrices = None
+    guessing.tune(Turbo(experts=1))
+    assert guessing.quick[0]["run"] == guessing.model.top

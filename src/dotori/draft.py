@@ -22,9 +22,14 @@ SURE = 0.7
 
 
 class Draft:
-    def __init__(self, path: Path, model: Qwen4, embed: Any):
+    def __init__(self, path: Path, model: Qwen4, embed: Any, matrices: Path | None = None):
+        """`matrices`: see `Engine`."""
         self.model, self.embed = model, embed
-        weights = {k.removeprefix("mtp."): v for k, v in mx.load(str(path)).items()}
+        weights = dict(mx.load(str(path)))
+        if matrices:
+            better = mx.load(str(matrices)).items()
+            weights |= {k: v for k, v in better if k.startswith("mtp.")}
+        weights = {k.removeprefix("mtp."): v for k, v in weights.items()}
         # In this file, as Qwen published them, the norms are what is to be added to 1.
         self.norms = [weights.pop(f"pre_fc_norm_{k}.weight") + 1 for k in ("embedding", "hidden")]
         self.enter = [

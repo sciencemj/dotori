@@ -26,6 +26,12 @@ class Setting:
 GROUPS = {
     "Model and memory": {
         "model": Setting("", "Model folder", "folder of the model (else: download, 32 GB)"),
+        "matrices": Setting(
+            "",
+            "Calibrated matrices",
+            "a file with better versions of the matrices that every word uses (.safetensors). They "
+            "take the place of those in the model folder, which stays as it is",
+        ),
         "pool_gb": Setting(
             4.5,
             "Memory for experts",
@@ -93,7 +99,8 @@ GROUPS = {
             "8",
             "Experts for a word",
             "in turbo mode: how many experts of a layer work on a word of an answer. Fewer are "
-            "faster, but the model was trained with 8. Questions are always read with 8",
+            "faster, but the model was trained with 8: 6 and 5 count only with the calibrated "
+            "matrices. Questions are always read with 8",
             ("8", "6", "5"),
         ),
         "turbo_trims": Setting(
@@ -175,11 +182,13 @@ def check(name: str, value: Any) -> Any:
             raise ValueError(f"must be one of: {', '.join(s.choices)}")
         return text
     if isinstance(s.default, str):
-        if name == "model" and text:
+        if name in ("model", "matrices") and text:
             if not Path(text).expanduser().exists():  # as a terminal writes a folder dropped there
                 text = re.sub(r"\\(.)", r"\1", text.strip("'\""))
             text = str(Path(text).expanduser().absolute())
-            if not Path(text, "experts.bin").is_file():
+            if name == "matrices" and not (text.endswith(".safetensors") and Path(text).is_file()):
+                raise ValueError("must be a file with matrices (.safetensors)")
+            if name == "model" and not Path(text, "experts.bin").is_file():
                 raise ValueError("must be a folder with the model (experts.bin)")
         if name == "host":
             try:
@@ -272,7 +281,7 @@ def shown(name: str, value: Any) -> str:
     if value is None:
         return "auto"
     if value == "":
-        return {"model": "download", "api_key": "none"}[name]
+        return {"model": "download", "matrices": "none", "api_key": "none"}[name]
     if name == "api_key":
         return "set (hidden)"
     if unit := SETTINGS[name].unit:

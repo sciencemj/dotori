@@ -49,6 +49,18 @@ type Views = list[Any]  # numpy views of a slot's memory
 type Files = dict[str, tuple[Path, int, str, list[int]]]  # tensor: file, offset, type, shape
 
 
+def tensors(path: Path) -> Files:
+    """What is in a file of weights, and where."""
+    with path.open("rb") as f:
+        size = int.from_bytes(f.read(8), "little")
+        head = json.loads(f.read(size))
+    head.pop("__metadata__", None)
+    return {
+        name: (path, 8 + size + m["data_offsets"][0], m["dtype"], m["shape"])
+        for name, m in head.items()
+    }
+
+
 class Load:
     """One expert on its way in."""
 
@@ -361,6 +373,13 @@ class Keeper:
         self.thread.join()
 
 
+def always(path: Path) -> dict[str, mx.array]:
+    """The weights of a file that are in memory all the time. They are read when they are used."""
+    left = ("switch_mlp", "ngram_embedding", "embed_tokens", "mtp.")
+    loaded = cast(dict[str, mx.array], mx.load(str(path)))
+    return {k: v for k, v in loaded.items() if not any(x in k for x in left)}
+
+
 class Engine:
     def __init__(
         self,
@@ -371,6 +390,7 @@ class Engine:
         kv_bits: int = 8,
         draft: bool = True,
         turbo: Turbo | None = None,
+        matrices: Path | str | None = None,
     ):
         """`fast_gpu`: more speed for more power, see `Keeper`.
         `kv_bits`: how exactly attention remembers a text, 8 or 16. 16 takes 1.8 times the memory
@@ -378,22 +398,28 @@ class Engine:
         `draft`: `stream` checks several words at once that a small extra layer guesses, if the
         folder has it (mtp.safetensors). It takes 0.5 GB, from the first `stream` on.
         `turbo`: faster words from `stream`, which may be a little different ones, see turbo.py.
-        `Turbo()` is all of it. The little memory it needs is taken from the experts'."""
+        `Turbo()` is all of it. The little memory it needs is taken from the experts'.
+        `matrices`: a file with better versions of some weights of the folder (safetensors, with
+        the same names, types and shapes). They are used instead of those."""
         self.folder = folder = Path(folder)
         files: Files = {}
         weights: dict[str, mx.array] = {}
         config = json.loads((folder / "config.json").read_text())
         for path in sorted(folder.glob("model-*.safetensors")):
-            with path.open("rb") as f:
-                size = int.from_bytes(f.read(8), "little")
-                for name, m in json.loads(f.read(size)).items():
-                    if name != "__metadata__":
-                        start = 8 + size + m["data_offsets"][0]
-                        files[name] = (path, start, m["dtype"], m["shape"])
-            left = ("switch_mlp", "ngram_embedding", "embed_tokens")
-            loaded = cast(dict[str, mx.array], mx.load(str(path)))
-            weights |= {k: v for k, v in loaded.items() if not any(x in k for x in left)}
-            del loaded  # it would hold all it has read until the pool is there: 0.9 GB
+            files |= tensors(path)
+            weights |= always(path)
+        extra = folder / "mtp.safetensors"
+        self.matrices = Path(matrices) if matrices else None
+        if self.matrices:
+            better = tensors(self.matrices)
+            known = files | (tensors(extra) if extra.is_file() else {})
+            for name, (*_, dtype, shape) in better.items():
+                if name.startswith("mtp.") and not extra.is_file():
+                    continue
+                if name not in known or known[name][2:] != (dtype, shape):
+                    raise ValueError(f"{self.matrices} is not for this model: see {name}")
+            files |= better
+            weights |= always(self.matrices)  # nothing was read yet of those they replace
         c = config["text_config"]
         # by default MLX keeps every buffer it ever used
         self.cache_limit = mx.set_cache_limit(int(256e6))
@@ -424,7 +450,6 @@ class Engine:
         names = [f"{base}{h}" for h in range((c["ngram_size"] - 1) * c["heads_per_ngram"])]
         self.words = Table(files, names, threads)
         self.embed = Table(files, ["model.embed_tokens"], threads)
-        extra = folder / "mtp.safetensors"
         self.extra = extra if draft and extra.is_file() else None
         self.draft: Draft | None = None  # opened by the first `stream`: `read` does not need it
         self.odd = multipliers(c["vocab_size"], c["ngram_size"])
@@ -456,7 +481,9 @@ class Engine:
             self.short = short_list(self.folder)
         if self.draft:
             self.draft.shorten(self.short)
-        self.quick = [{**L, "run": min(turbo.experts, m.top)} for L in m.L] if turbo else []
+        # Fewer experts say as good things only with the better matrices.
+        run = min(turbo.experts, m.top) if turbo and self.matrices else m.top
+        self.quick = [{**L, "run": run} for L in m.L] if turbo else []
         if turbo and turbo.nearby:
             for L in self.quick:
                 L["here"] = 1  # each pass puts there which ones are
@@ -542,7 +569,7 @@ class Engine:
         state = state or self.state()
         m = self.model
         if self.extra and not self.draft:
-            self.draft = Draft(self.extra, m, self.embed)
+            self.draft = Draft(self.extra, m, self.embed, self.matrices)
             self.draft.shorten(self.short)
         if draft := self.draft if self.extra else None:
             draft.start()

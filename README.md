@@ -148,6 +148,9 @@ starts. Prompts are read as without it. Under "Turbo mode in detail" each part h
 "The same" is apart from rounding. With `turbo_nearby` an answer also depends a little on what was said before it, because that
 decides which experts are in memory. With `--turbo-nearby off` it does not.
 
+6 and 5 experts count only together with `matrices`: a file with better versions of the matrices that every word uses, which
+take the place of those in the model folder. There is no such file to download yet; without it 8 experts run.
+
 `serve`, `settings` and `setup` are commands only as a single word: to ask the model about one, add a word or a question mark.
 
 ## How fast

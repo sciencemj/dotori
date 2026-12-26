@@ -92,6 +92,7 @@ def test_only_changes_are_saved_and_only_the_user_can_read_them(file: Path):
         ("host", ""),
         ("api_key", "two words"),
         ("model", "/nowhere"),
+        ("matrices", "/nowhere.safetensors"),
     ],
 )
 def test_wrong_values_are_refused(name: str, value: object):

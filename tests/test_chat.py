@@ -38,7 +38,8 @@ class Engine:
 
     def __init__(self, answers: Sequence[str]):
         self.answers, self.spent = iter(answers), Counter[str]()
-        self.turbo, self.trouble = False, ""
+        self.turbo: Any = None
+        self.trouble, self.matrices = "", None
         self.read: list[int] = []  # how many letters each time
         self.closed = threading.Event()
 
@@ -207,7 +208,7 @@ def test_a_script_can_ask_a_question_a_line(
     class Noted(Chat):
         def __init__(self, args: Any, folder: Path):
             super().__init__()
-            self.engine.turbo = True
+            self.engine.turbo = SimpleNamespace(experts=8)
             chats.append(self)
 
         def ask(self, files: list[str], question: str) -> Iterator[tuple[str, str]]:
@@ -548,10 +549,10 @@ def test_the_screen_says_whether_turbo_mode_is_on(tmp_path: Path, monkeypatch: p
     monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path))
     chat = Chat("Yes", "Yes")
     engine = chat.engine
-    engine.turbo = True
+    engine.turbo = SimpleNamespace(experts=8)
 
     def tune() -> None:  # in the thread of the model
-        engine.turbo = chat.args.turbo == "on"
+        engine.turbo = SimpleNamespace(experts=5) if chat.args.turbo == "on" else None
 
     monkeypatch.setattr(chat, "tune", tune)
 
@@ -576,6 +577,8 @@ def test_the_screen_says_whether_turbo_mode_is_on(tmp_path: Path, monkeypatch: p
         await until(lambda: notes()[-1] == "turbo mode off")
         await until(lambda: "turbo" not in say(screen, "#status"))
         await switch()
+        await until(lambda: notes()[-1].startswith("turbo mode on, with 8 experts"))
+        engine.matrices = Path("better.safetensors")
         await until(lambda: notes()[-1] == "turbo mode on")
         engine.trouble = "it failed"
         await until(lambda: notes()[-1].endswith("stops at every layer: it failed"))

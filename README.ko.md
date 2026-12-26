@@ -126,6 +126,9 @@ for chunk in client.chat.completions.create(model="qwen4-35b-a3b", messages=ques
 "그대로"에도 반올림 차이는 있습니다. `turbo_nearby`를 켜면 앞서 나눈 대화에 따라 메모리에 있는 전문가가 달라서, 같은
 질문의 답도 조금 달라질 수 있습니다. 싫으면 `--turbo-nearby off`로 끕니다.
 
+전문가 6개와 5개는 `matrices`를 함께 정했을 때만 적용됩니다. 모든 단어가 쓰는 행렬을 더 정확하게 만든 파일이고, 모델 폴더의
+행렬 대신 쓰입니다. 아직 내려받을 수 있는 파일은 없고, 없으면 8개로 계산합니다.
+
 `serve`, `settings`, `setup`은 한 단어만 썼을 때 명령입니다. 모델에게 그 단어를 물으려면 물음표나 다른 말을 붙이세요.
 
 ## 속도
