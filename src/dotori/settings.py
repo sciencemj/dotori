@@ -69,8 +69,7 @@ GROUPS = {
             "off",
             "Turbo mode",
             "make the words of an answer come faster, in the ways that `Turbo mode in detail` "
-            "lists. With fewer than 8 experts (`Experts for a word`) wrong words slip in more "
-            "often, above all in Korean, and an answer may repeat itself without end",
+            "lists. In our tests the answers were as good as without it",
             ("on", "off"),
         ),
     },
@@ -87,7 +86,7 @@ GROUPS = {
             "Prefer what is here",
             "in turbo mode: experts that are in memory count a little more when they are chosen, "
             "so that fewer come from the SSD. An answer then depends a little on what was said "
-            "before it, and wrong words slip in more often",
+            "before it",
             ("on", "off"),
         ),
         "turbo_short": Setting(

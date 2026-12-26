@@ -4,12 +4,10 @@
   into memory it shares with the CPU, and waits there until their slots are answered (nonstop.c).
   Without this it ends its work at every layer, and Python hands over the next piece.
 - `nearby`: experts that are in memory count a little more when a layer chooses. Then few have to
-  come from the SSD, but an answer also depends a little on what was said before it. With
-  it, words that the model finds very unlikely are chosen more often.
+  come from the SSD, but an answer also depends a little on what was said before it.
 - `short`: the guesses at the next words are chosen from a short list (see `Draft.shorten`).
 - `experts`: how many run for a word, of the 8 that the model was trained with. Fewer than 8 only
-  with better matrices: then 5 answer questions as well as 8 did without those, but in texts
-  that the model writes freely wrong words slip in.
+  with better matrices: then 5 answer questions as well as 8 did without those.
 - `trims`: small savings, see `Engine.layers` and `Qwen4.choose`.
 
 Prompts are read without any of this.

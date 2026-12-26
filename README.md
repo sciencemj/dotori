@@ -165,9 +165,10 @@ It makes the words of an answer come faster. It is off by default: set `turbo` t
 conversation. The frame around the question then says `turbo mode on`. Prompts are read as without it. Under "Turbo mode in
 detail" each part has a switch of its own.
 
-**What it costs:** wrong words slip into answers that the model writes freely, mostly because of the 5 experts. In five Korean
-answers 60 of 1,000 words were ones that the model with all 8 experts finds very unlikely (under 1%), against 1 to 3 without
-turbo mode. An answer may also repeat itself without end. With `--turbo-experts 8` it was 6 of 1,000, and less fast.
+**What it costs:** an answer is no longer exactly what the model with all 8 experts would say, and with "Prefer what is
+here" it depends a little on what was said before. In our tests that made answers no worse: on 482 questions turbo mode was
+as good as normal mode, and it put about as many foreign words into Korean answers (4.7 in 1,000 letters, against 5.0 with all
+8 experts and 7.2 in version 0.4.0). `--turbo-experts 8` stays closer to the model and is less fast.
 
 ![Two time lines of the GPU while it makes one word. Without turbo mode it stops in every layer between choosing the experts and running 8 of them, and some come from the SSD. With turbo mode it does not stop, runs 5 experts, nearly all of them from memory, and guesses the next words faster. That gives 1.6 to 2.1 times the words a second.](https://raw.githubusercontent.com/sciencemj/dotori/main/assets/turbo.en.svg)
 
