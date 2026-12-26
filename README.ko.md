@@ -2,6 +2,14 @@
 
 <h1 align="center">dotori</h1>
 
+<p align="center">
+  <a href="https://pypi.org/project/dotori/"><img src="https://img.shields.io/pypi/v/dotori?color=cf8233" alt="PyPI 버전"></a>
+  <a href="https://pypi.org/project/dotori/"><img src="https://img.shields.io/badge/python-3.12%2B-3776ab?logo=python&logoColor=white" alt="Python 3.12+"></a>
+  <img src="https://img.shields.io/badge/Mac-Apple%20Silicon-241c17?logo=apple&logoColor=white" alt="Apple Silicon Mac">
+  <a href="https://huggingface.co/sciencemj/Qwen4-35B-A3B-4bit-dotori-16GB-Mac"><img src="https://img.shields.io/badge/Hugging%20Face-Qwen4--35B--A3B-ffd21e?logo=huggingface&logoColor=ffd21e" alt="Hugging Face 모델"></a>
+  <a href="https://github.com/sciencemj/dotori/blob/main/LICENSE"><img src="https://img.shields.io/pypi/l/dotori?color=7d9a4a" alt="MIT 라이선스"></a>
+</p>
+
 다람쥐는 도토리를 묻어 두고 필요한 것만 꺼내 먹습니다. 이 엔진은 큰 모델의 전문가를 SSD에 묻어 두고 필요한 것만 꺼내 씁니다.
 **D**isk-**O**ffloaded **T**ransformer, **O**n-demand **R**outed **I**nference.
 

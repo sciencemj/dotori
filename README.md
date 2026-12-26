@@ -2,6 +2,14 @@
 
 <h1 align="center">dotori</h1>
 
+<p align="center">
+  <a href="https://pypi.org/project/dotori/"><img src="https://img.shields.io/pypi/v/dotori?color=cf8233" alt="PyPI version"></a>
+  <a href="https://pypi.org/project/dotori/"><img src="https://img.shields.io/badge/python-3.12%2B-3776ab?logo=python&logoColor=white" alt="Python 3.12+"></a>
+  <img src="https://img.shields.io/badge/Mac-Apple%20Silicon-241c17?logo=apple&logoColor=white" alt="Mac with Apple Silicon">
+  <a href="https://huggingface.co/sciencemj/Qwen4-35B-A3B-4bit-dotori-16GB-Mac"><img src="https://img.shields.io/badge/Hugging%20Face-Qwen4--35B--A3B-ffd21e?logo=huggingface&logoColor=ffd21e" alt="Model on Hugging Face"></a>
+  <a href="https://github.com/sciencemj/dotori/blob/main/LICENSE"><img src="https://img.shields.io/pypi/l/dotori?color=7d9a4a" alt="MIT licence"></a>
+</p>
+
 *Dotori* (도토리) is Korean for acorn. A squirrel buries its acorns and digs up only the ones it needs; this engine does
 that with the experts of a large model. **D**isk-**O**ffloaded **T**ransformer, **O**n-demand **R**outed **I**nference.
 
