@@ -114,7 +114,7 @@ def page(code: str) -> Path:
     page.write_text(
         '<!doctype html><meta charset="utf-8"><title>dotori</title>'
         "<style>body{margin:0;height:100vh;background:#fff}"
-        "img{width:100%;height:100%;object-fit:contain}</style>"
+        "img{display:block;width:100%;height:100%;object-fit:contain}</style>"
         '<img src="drawing.svg" alt="">'
     )
     return page
