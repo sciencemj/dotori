@@ -83,7 +83,7 @@ GROUPS = {
             ("on", "off"),
         ),
         "turbo_nearby": Setting(
-            "off",
+            "on",
             "Prefer what is here",
             "in turbo mode: experts that are in memory count a little more when they are chosen, "
             "so that fewer come from the SSD. An answer then depends a little on what was said "

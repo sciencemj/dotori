@@ -147,26 +147,24 @@ It makes the words of an answer come faster. It is off by default: set `turbo` t
 conversation. The frame around the question then says `turbo mode on`. Prompts are read as without it. Under "Turbo mode in
 detail" each part has a switch of its own.
 
-**What it costs:** with 5 experts wrong words slip into answers that the model writes freely. In five Korean answers 46 of
-1,000 words were ones that the model with all 8 experts finds very unlikely (under 1%), against 1 to 3 without turbo mode, and
-one answer repeated a word without end. `--turbo-experts 8` avoids that and is less fast.
+**What it costs:** wrong words slip into answers that the model writes freely, mostly because of the 5 experts. In five Korean
+answers 60 of 1,000 words were ones that the model with all 8 experts finds very unlikely (under 1%), against 1 to 3 without
+turbo mode. An answer may also repeat itself without end. With `--turbo-experts 8` it was 6 of 1,000, and less fast.
 
 ![Two time lines of the GPU while it makes one word. Without turbo mode it stops in every layer between choosing the experts and running 8 of them, and some come from the SSD. With turbo mode it does not stop, runs 5 experts, nearly all of them from memory, and guesses the next words faster. That gives 1.6 to 2.1 times the words a second.](https://raw.githubusercontent.com/sciencemj/dotori/main/assets/turbo.en.svg)
 
-The numbers in the picture are those of the table. The picture and all speeds given here for turbo mode are from when 2 was
-on too:
+The numbers in the picture are those of the table:
 
 | | setting | default | what it does | the answers |
 |---|---|---|---|---|
 | 1 | `turbo_nonstop` | on | the GPU gets all 40 layers at once and does not stop at each | the same |
-| 2 | `turbo_nearby` | off | experts in memory count a little more when a layer chooses, so fewer come from the SSD | a little different |
+| 2 | `turbo_nearby` | on | experts in memory count a little more when a layer chooses, so fewer come from the SSD | a little different |
 | 3 | `turbo_short` | on | guesses at the next words come from the 40,960 most common words and all Korean ones | the same |
 | 4 | `turbo_trims` | on | the GPU starts sooner, and the next layer's experts are guessed with smaller numbers | the same |
 | 5 | `turbo_experts` | 5 | how many experts of a layer work on a word: 5, 6 or 8. The model was trained with 8, and without the [matrices](#calibrated-matrices) all 8 work | different below 8 |
 
 "The same" is apart from rounding. With `turbo_nearby` an answer also depends a little on what was said before it, because that
-decides which experts are in memory. It is off because words that the model finds very unlikely then slipped into Korean
-answers about twice as often.
+decides which experts are in memory, and wrong words slip in a little more often. With `--turbo-nearby off` neither is so.
 
 ### Calibrated matrices
 
