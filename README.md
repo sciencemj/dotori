@@ -110,7 +110,10 @@ for chunk in client.chat.completions.create(model="qwen4-35b-a3b", messages=ques
 - **No stray Chinese.** Qwen slips single Chinese words into answers in other languages. Here Chinese or Japanese may
   only begin where the model is sure of it, so translations and the characters of names still work. It cut the
   Korean answers with such a word from 9 of 21 to 1 of 19, and with thinking from 6 of 8 to 1 of 10. When you write Chinese or Japanese yourself, it is off.
-  Bits of English slip in as often as before: in about a third of the Korean answers.
+- **Less stray English in Korean.** Single English words slip into Korean answers the same way: unlikely words that are
+  chosen by chance now and then, so mostly in long answers. When you write Korean, words less likely than 10% are not
+  chosen, unless all are. In long answers it cut such words from 8.9 to 1.8 in 1,000 tokens. `floor` in the settings
+  changes the 10%; 0 turns it off.
 - **One answer at a time.** Up to 8 more requests wait. A program that closes its connection stops its answer.
 - **Long conversations stay quick.** What was read of the last ones is kept, so only what is new is read. A conversation may
   have up to 64,000 tokens with the answer, which takes about 9 GB of memory in all; [`context`](#settings) changes that. An

@@ -586,6 +586,21 @@ def test_chinese_is_held_back_unless_the_user_writes_it(client: Client):
     assert client.engine.processors == []
 
 
+def test_korean_gets_a_floor_unless_the_settings_name_one(
+    client: Client, monkeypatch: pytest.MonkeyPatch
+):
+    floors: list[float] = []
+    monkeypatch.setattr("dotori.lm.chooser", lambda *how: floors.append(how[3]))
+    client.ask("Tell me about kimchi")
+    client.ask("김치에 대해 알려 줘")
+    client.ask([{"type": "text", "text": "김치"}])
+    client.server.brain.args.floor = 5
+    client.ask("김치에 대해 알려 줘")
+    client.server.brain.args.floor = 0
+    client.ask("김치에 대해 알려 줘")
+    assert floors == [0, 0.1, 0.1, 0.05, 0]
+
+
 def test_the_real_engine_goes_on_from_a_copy(tmp_path: Path):
     from test_engine import tiny
 

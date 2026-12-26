@@ -4,6 +4,7 @@ with a model of its own, and its kind of logits processors work in `Engine.strea
     model = Model(Engine(folder))
     for out in mlx_lm.stream_generate(model, load_tokenizer(folder), ids): ..."""
 
+import math
 import re
 from collections.abc import Callable
 from typing import Any
@@ -19,6 +20,7 @@ CHINESE = re.compile("[\u3040-\u30ff\u3400-\u9fff]")  # Chinese characters and J
 # The same in the vocabulary, which has a letter for each byte: also tokens that hold only the first
 # bytes of a character.
 BYTES = re.compile("[ä-é]|ã[ģĤĥ]")
+KOREAN = re.compile("[\u3131-\u318e\uac00-\ud7a3]")
 MARGIN = 2.0  # measured: words that slip in are ahead by 1.6 at most, wanted ones by 2.4 or more
 
 
@@ -72,6 +74,32 @@ def no_stray_chinese(vocab: dict[str, int], margin: float = MARGIN) -> Processor
     return process
 
 
+def chooser(
+    temperature: float, top_p: float, top_k: int, floor: float = 0
+) -> Callable[[mx.array], mx.array]:
+    """mlx-lm's sampler, but words less likely than `floor` (0 to 1) are not chosen. Where no word
+    is that likely, it chooses among all, as without a floor."""
+    from mlx_lm.sample_utils import make_sampler
+
+    pick = make_sampler(temperature, top_p, top_k=top_k)
+    if not floor:
+        return pick
+
+    def choose(logprobs: mx.array) -> mx.array:
+        likely = mx.where(logprobs < math.log(floor), -mx.inf, logprobs)
+        return pick(mx.where(likely.max(axis=-1, keepdims=True) > -mx.inf, likely, logprobs))
+
+    return choose
+
+
 def asked_in_chinese(messages: list[dict[str, Any]]) -> bool:
     """Whether the user wrote any Chinese or Japanese."""
-    return any(m["role"] == "user" and CHINESE.search(str(m["content"])) for m in messages)
+    return wrote(CHINESE, messages)
+
+
+def asked_in_korean(messages: list[dict[str, Any]]) -> bool:
+    return wrote(KOREAN, messages)
+
+
+def wrote(letters: re.Pattern[str], messages: list[dict[str, Any]]) -> bool:
+    return any(m["role"] == "user" and letters.search(str(m["content"])) for m in messages)

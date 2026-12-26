@@ -108,11 +108,7 @@ class Chat:
     def think(self, effort: str) -> None:
         """How long to think from the next answer on. The model is told so before all else, so it
         then reads the whole conversation again."""
-        from mlx_lm.sample_utils import make_sampler
-
         self.effort = settings.check("think", effort)
-        how = settings.sampling(self.args, thinking=self.effort != "off")
-        self.pick = make_sampler(*how, top_k=self.args.top_k)
 
     def switch(self, turbo: str) -> None:
         """Turbo mode "on" or "off", for this conversation."""
@@ -162,7 +158,7 @@ class Chat:
         yield from self.answer([*parts, {"type": "text", "text": question}] if parts else question)
 
     def answer(self, question: str | list[dict[str, Any]]) -> Iterator[tuple[str, str]]:
-        from dotori.lm import asked_in_chinese
+        from dotori.lm import asked_in_chinese, asked_in_korean, chooser
 
         self.messages.append({"role": "user", "content": question})
         try:
@@ -202,12 +198,15 @@ class Chat:
         text.reset()
         thinking, said, start = self.effort != "off", "", 0.0
         dug, before = self.engine.spent, 0
+        how = settings.sampling(self.args, thinking)
+        floor = settings.floor(self.args, asked_in_korean(self.messages))
+        pick = chooser(*how, self.args.top_k, floor)
         rules = [] if asked_in_chinese(self.messages) else [self.rule]
         try:
             with self.state.lend() as lent:
                 ids = whole[len(so_far) :]
                 most = min(self.args.max_tokens, room)
-                for token in self.engine.stream(ids, lent, most, self.pick, rules):
+                for token in self.engine.stream(ids, lent, most, pick, rules):
                     self.count, self.size = self.count + 1, self.size + 1
                     self.thoughts += thinking
                     if self.count == 1:

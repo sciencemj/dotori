@@ -341,7 +341,7 @@ STEPS = {
 LENGTHS = {16000: "a long chat", 64000: "about 120 pages", 128000: "about 250 pages"}
 TURBO = "turbo", *settings.GROUPS["Turbo mode in detail"]
 # need no new start
-LIVE = "think", "context", "max_tokens", "temperature", "top_p", "top_k", *TURBO
+LIVE = "think", "context", "max_tokens", "temperature", "top_p", "top_k", "floor", *TURBO
 EFFORTS = {
     "off": "answers at once",
     "low": "a short thought first",

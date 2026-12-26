@@ -35,6 +35,18 @@ def test_chinese_begins_only_where_it_is_clearly_meant():
     assert left(6, 5, 1, 0, 3, 0, 0, 0) == [0, 1, 6]
 
 
+def test_words_under_the_floor_are_chosen_only_where_all_are():
+    def chosen(floor: float, *likely: float) -> set[int]:
+        pick = lm.chooser(1.0, 0.95, 0, floor)
+        return {pick(mx.log(mx.array([likely]))).item() for _ in range(200)}
+
+    mx.random.seed(0)
+    assert chosen(0, 0.5, 0.3, 0.12, 0.08) == {0, 1, 2, 3}
+    assert chosen(0.1, 0.5, 0.3, 0.12, 0.08) == {0, 1, 2}
+    assert chosen(0.4, 0.3, 0.3, 0.2, 0.2) == {0, 1, 2, 3}  # none is that likely
+    assert lm.chooser(0, 0.95, 0, 0.1)(mx.log(mx.array([[0.2, 0.8]]))).item() == 1
+
+
 def test_mlx_lm_gets_the_same_words_from_it_in_any_thread(tmp_path: Path):
     """Each call may come in another thread, and goes on from a copy."""
     tiny(tmp_path)

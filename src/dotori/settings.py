@@ -159,6 +159,14 @@ GROUPS = {
             high=1,
         ),
         "top_k": Setting(20, "Top k", "choose only among this many words; 0: no limit", high=1000),
+        "floor": Setting(
+            None,
+            "Least likely word",
+            "never choose a word less likely than this, unless all are. auto: 10 when you write "
+            "Korean, where English words slip in otherwise, or else 0",
+            high=100,
+            unit="%",
+        ),
         "kv_bits": Setting(
             "8",
             "Exactness of memory",
@@ -216,6 +224,12 @@ def sampling(values: Any, thinking: bool) -> tuple[float, float]:
     advice = (1.0, 0.95) if thinking else (0.7, 0.8)  # of Qwen's model card
     given = (values.temperature, values.top_p)
     return tuple(a if g is None else g for g, a in zip(given, advice, strict=True))
+
+
+def floor(values: Any, korean: bool) -> float:
+    """How likely a word must be to be chosen, from 0 to 1."""
+    # Of 5 to 30%, 10 left the fewest foreign words: with more, there is often no word that likely.
+    return (10 * korean if values.floor is None else values.floor) / 100
 
 
 def memory(values: dict[str, Any]) -> tuple[float, float]:

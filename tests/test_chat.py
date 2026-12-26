@@ -83,7 +83,13 @@ class Words:
 class Chat(cli.Chat):
     def __init__(self, *answers: str, think: str = "low", context: int = 1000, most: int = 100):
         self.args = SimpleNamespace(
-            think=think, context=context, max_tokens=most, temperature=None, top_p=None, top_k=20
+            think=think,
+            context=context,
+            max_tokens=most,
+            temperature=None,
+            top_p=None,
+            top_k=20,
+            floor=None,
         )
         self.engine, self.tokenizer = Engine(answers), SimpleNamespace(detokenizer=Words())
         self.rule, self.messages, self.read, self.stop = None, [], [], False
@@ -96,6 +102,18 @@ class Chat(cli.Chat):
         """A letter is a token."""
         text = self.effort + "".join(f"<{m['role'][0]}>{m['content']}" for m in self.messages)
         return text + "<a>" * ask
+
+
+def test_korean_gets_a_floor(monkeypatch: pytest.MonkeyPatch):
+    floors: list[float] = []
+    monkeypatch.setattr("dotori.lm.chooser", lambda *how: floors.append(how[3]))
+    chat = Chat("Yes", "네", "Yes", think="off")
+    for question in ("Is it?", "그래?", "Sure?"):  # it goes on in the same conversation
+        list(chat.ask([], question))
+    chat.args.floor = 3.0
+    chat.engine.answers = iter(["Yes"])
+    list(chat.ask([], "Really?"))
+    assert floors == [0, 0.1, 0.1, 0.03]
 
 
 class Slow(Chat):

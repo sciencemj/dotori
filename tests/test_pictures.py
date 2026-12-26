@@ -209,10 +209,12 @@ def test_the_terminal_goes_on_after_a_picture(seeing: Engine, tmp_path: Path):
     file = tmp_path / "a photo.png"
     file.write_bytes(photo(320, 256))
     chat = Chat.__new__(Chat)
-    chat.args = SimpleNamespace(model="", context=90, max_tokens=2)
+    chat.args = SimpleNamespace(
+        model="", context=90, max_tokens=2, temperature=0, top_p=None, top_k=20, floor=None
+    )
     chat.folder, chat.engine = tmp_path, seeing
     chat.tokenizer, chat.effort = Tokenizer(), "off"
-    chat.pick, chat.messages, chat.read, chat.state = None, [], [], seeing.state()
+    chat.messages, chat.read, chat.state = [], [], seeing.state()
     chat.rule = lambda tokens, logits: logits
     seeing.ends = set()
     list(chat.ask([str(file)], "What is it?"))

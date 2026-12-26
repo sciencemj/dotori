@@ -22,7 +22,7 @@ from typing import Any
 from urllib.parse import urlsplit
 
 from dotori import web
-from dotori.settings import THINK, sampling
+from dotori.settings import THINK, floor, sampling
 
 MODEL = "qwen4-35b-a3b"
 LARGEST = 16 << 20  # bytes of a request
@@ -350,9 +350,7 @@ class Brain:
 
     def job(self, body: Any) -> Job:
         """What to do for a request, or a Refusal."""
-        from mlx_lm.sample_utils import make_sampler
-
-        from dotori.lm import asked_in_chinese
+        from dotori.lm import asked_in_chinese, asked_in_korean, chooser
         from dotori.pictures import place
 
         args, tokenizer = self.args, self.tokenizer
@@ -413,10 +411,11 @@ class Brain:
         if not short or len(ids) >= args.context:
             size = f"{len(ids)} tokens" if short else f"{len(text)} letters"
             raise too_long(size, args.context)
+        least = floor(args, asked_in_korean(messages))
         return Job(
             ids,
             min(args.max_tokens, args.context - len(ids), *limits),
-            make_sampler(temperature if top_p else 0, top_p, top_k=args.top_k),
+            chooser(temperature if top_p else 0, top_p, args.top_k, least),
             effort != "off",
             forced,
             Split(
