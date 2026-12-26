@@ -43,7 +43,8 @@ dotori only prints text.
 
 In a conversation `/think high` changes how long it thinks from the next answer on, and `/think` shows it. After such a
 change the next question reads the whole conversation again. `/settings` opens the settings and Esc goes back to the
-conversation. Thinking, context length and sampling then count from the next answer on, the rest from the next start on.
+conversation. Thinking, context length, sampling and turbo mode then count from the next answer on, the rest from the next
+start on.
 
 ### Pictures
 
@@ -73,7 +74,8 @@ for token in engine.stream(ids):  # the likeliest words; `pick=` takes a sampler
 engine.close()
 ```
 
-`dotori.pictures` shows at its top how a picture gets into `ids`.
+`Engine(folder, turbo=Turbo())`, with `from dotori.turbo import Turbo`, turns [turbo mode](#turbo-mode) on; from Python it is
+off otherwise. `dotori.pictures` shows at its top how a picture gets into `ids`.
 
 ## A server for your programs
 
@@ -130,11 +132,28 @@ will take, already while you type, and warns when that is too much for your Mac:
 
 With `draft` off it is 0.5 GB less, and `pool_gb` counts one to one.
 
+### Turbo mode
+
+It makes the words of an answer come faster, and is on unless you set `turbo` to `off`; dotori says `turbo mode on` when it
+starts. Prompts are read as without it. Under "Turbo mode in detail" each part has a switch of its own:
+
+| setting | default | what it does | the answers |
+|---|---|---|---|
+| `turbo_nonstop` | on | the GPU gets all 40 layers at once and does not stop at each | the same |
+| `turbo_nearby` | on | experts in memory count a little more when a layer chooses, so fewer come from the SSD | a little different |
+| `turbo_short` | on | guesses at the next words come from the 40,960 most common words and all Korean ones | the same |
+| `turbo_trims` | on | the GPU starts sooner, and the next layer's experts are guessed with smaller numbers | the same |
+| `turbo_experts` | 8 | how many experts of a layer work on a word: 8, 6 or 5. The model was trained with 8 | different below 8 |
+
+"The same" is apart from rounding. With `turbo_nearby` an answer also depends a little on what was said before it, because that
+decides which experts are in memory. With `--turbo-nearby off` it does not.
+
 `serve`, `settings` and `setup` are commands only as a single word: to ask the model about one, add a word or a question mark.
 
 ## How fast
 
-Measured on one Mac: M5, 16 GB, on power. Other chips and slower SSDs were not tried yet.
+Measured on one Mac: M5, 16 GB, on power. Other chips and slower SSDs were not tried yet. All of it is without
+[turbo mode](#turbo-mode), of which there are no numbers here yet.
 
 dotori guesses up to three words ahead and checks them all at once ([how](#how-it-works)). How much faster that is
 depends on how easy the text is to guess. Both ways took turns, with other programs open:
@@ -221,12 +240,26 @@ If nothing is missing, the GPU goes straight on, and the guess is looked at whil
 prompt is read up to 2,048 tokens at a time. That takes nearly every expert, so the whole next layer is read while the
 GPU works on this one.
 
+### Without stops
+
+In turbo mode the GPU gets all 40 layers of a word at once. Where a layer has chosen its experts, the GPU writes their numbers
+into memory that it shares with the CPU, and waits there. A thread written in C looks for them, has the missing ones read,
+and writes back where they are. So nothing has to be handed to the GPU between two layers, and Python is not
+asked at all.
+
+Apple does not promise that a GPU at work sees what the CPU writes meanwhile. So dotori compares both ways once when
+it starts, and uses this one only if they agree to the last bit. The GPU waits about 50 ms at most; if an answer takes longer, the
+result is thrown away and the word is made again with stops. After three such words in a row dotori goes on with stops and says so.
+
+`uvx` and `uv add` bring the C part ready made. From the source it needs a compiler (`xcode-select --install`); without one the
+rest of turbo mode works.
+
 Pictures are seen by a part of the model of its own, 0.9 GB. It is read one layer at a time, just when a picture comes,
 so it needs 0.4 GB for a million pixels instead of 1.6 and nothing afterwards.
 
 The SSD is only read, never written to.
 
-The answers are those of the 4-bit model: with the same order of operations, all 108 checked steps were equal to Apple's
+Without turbo mode the answers are those of the 4-bit model: with the same order of operations, all 108 checked steps were equal to Apple's
 mlx-lm to the last bit. The engine normally joins some multiplications to be faster, which changes the rounding a little.
 It also remembers a conversation in 8 bits instead of 16 (`kv_bits`), which saves 0.6 GB at the limit. In a test with
 16,000 tokens that changed the answers no more than the rounding does.
