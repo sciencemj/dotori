@@ -250,9 +250,11 @@ def test_a_mac_that_fails_the_test_at_the_start_does_without(
 
 def test_the_settings_switch_all_of_it_and_each_part():
     def of(**changed: str) -> Turbo | None:
-        values = {name: s.default for name, s in settings.SETTINGS.items()} | changed
+        values = {name: s.default for name, s in settings.SETTINGS.items()}
+        values |= {"turbo": "on"} | changed
         return turbo_mode.turbo(SimpleNamespace(**values))
 
+    assert settings.SETTINGS["turbo"].default == "off"
     assert of() == Turbo(nonstop=True, nearby=False, short=True, experts=5, trims=True)
     assert of(turbo="off", turbo_experts="8") is None
     assert of(turbo_nonstop="off", turbo_experts="6") == Turbo(nonstop=False, experts=6)

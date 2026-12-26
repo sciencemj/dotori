@@ -594,7 +594,10 @@ def test_think_changed_in_the_settings_counts_in_the_conversation(
 
 def test_the_screen_says_whether_turbo_mode_is_on(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path))
+    (tmp_path / "dotori").mkdir()
+    (tmp_path / "dotori/settings.json").write_text('{"turbo": "on"}')
     chat = Chat("Yes", "Yes")
+    chat.args.turbo = "on"
     engine = chat.engine
     engine.turbo = SimpleNamespace(experts=8)
 

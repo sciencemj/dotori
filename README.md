@@ -5,7 +5,8 @@
 *Dotori* (도토리) is Korean for acorn. A squirrel buries its acorns and digs up only the ones it needs; this engine does
 that with the experts of a large model. **D**isk-**O**ffloaded **T**ransformer, **O**n-demand **R**outed **I**nference.
 
-Run **Qwen4-35B-A3B** on an Apple Silicon Mac in **about 7.2 GB of memory**, at 40 to 60 tokens a second.
+Run **Qwen4-35B-A3B** on an Apple Silicon Mac in **about 7.2 GB of memory**, at about 30 tokens a second, or 40 to 60 in
+[turbo mode](#turbo-mode).
 
 [한국어](https://github.com/sciencemj/dotori/blob/main/README.ko.md) · [Model on Hugging Face](https://huggingface.co/sciencemj/Qwen4-35B-A3B-4bit-dotori-16GB-Mac)
 
@@ -42,7 +43,7 @@ as high as it has experts in memory, and bright where one was just fetched from 
 dotori only prints text.
 
 In a conversation `/think high` changes how long it thinks from the next answer on, and `/think` shows it. After such a
-change the next question reads the whole conversation again. `/turbo off` and `/turbo on` switch [turbo mode](#turbo-mode)
+change the next question reads the whole conversation again. `/turbo on` and `/turbo off` switch [turbo mode](#turbo-mode)
 for this conversation, and `/turbo` shows it. `/settings` opens the settings and Esc goes back to the
 conversation. Thinking, context length, sampling and turbo mode then count from the next answer on, the rest from the next
 start on.
@@ -142,12 +143,18 @@ With `draft` off it is 0.5 GB less, and `pool_gb` counts one to one.
 
 ### Turbo mode
 
-It makes the words of an answer come faster, and is on unless you set `turbo` to `off`; the frame around the question says
-`turbo mode on`. Prompts are read as without it. Under "Turbo mode in detail" each part has a switch of its own.
+It makes the words of an answer come faster. It is off by default: set `turbo` to `on`, or write `/turbo on` in a
+conversation. The frame around the question then says `turbo mode on`. Prompts are read as without it. Under "Turbo mode in
+detail" each part has a switch of its own.
+
+**What it costs:** with 5 experts wrong words slip into answers that the model writes freely. In five Korean answers 46 of
+1,000 words were ones that the model with all 8 experts finds very unlikely (under 1%), against 1 to 3 without turbo mode, and
+one answer repeated a word without end. `--turbo-experts 8` avoids that and is less fast.
 
 ![Two time lines of the GPU while it makes one word. Without turbo mode it stops in every layer between choosing the experts and running 8 of them, and some come from the SSD. With turbo mode it does not stop, runs 5 experts, nearly all of them from memory, and guesses the next words faster. That gives 1.6 to 2.1 times the words a second.](https://raw.githubusercontent.com/sciencemj/dotori/main/assets/turbo.en.svg)
 
-The numbers in the picture are those of the table:
+The numbers in the picture are those of the table. The picture and all speeds given here for turbo mode are from when 2 was
+on too:
 
 | | setting | default | what it does | the answers |
 |---|---|---|---|---|
@@ -163,12 +170,13 @@ answers about twice as often.
 
 ### Calibrated matrices
 
-Fewer than 8 experts would make the answers worse. So dotori also downloads a file with better versions of the matrices that
-every word uses, 1.6 GB, and takes them instead of those of the model. They were rounded to 4 bits once more from
-Qwen's original, this time so that the errors cancel out on real texts. With them and 5 experts dotori answers about as well as
-the model did before with 8:
+dotori also downloads a file with better versions of the matrices that every word uses, 1.6 GB, and takes them instead of
+those of the model, with and without turbo mode. They were rounded to 4 bits once more from
+Qwen's original, this time so that the errors cancel out on real texts. In turbo mode they make up for
+much of what fewer than 8 experts cost. With 5 experts these tests came out about the same. They ask for the likeliest words
+or use texts by others, so they do not show the wrong words named [above](#turbo-mode):
 
-| | `--turbo off --matrices off` | the default |
+| | `--turbo off --matrices off` | `--turbo on` |
 |---|---|---|
 | maths in English and Korean, and Python: 482 questions | 448 right | 444 right |
 | of these 300 in Korean | 274 | 268 |
@@ -193,10 +201,10 @@ dotori --model ~/models/qwen4 --matrices matrices.safetensors
 
 Measured on one Mac: M5, 16 GB, on power. Other chips and slower SSDs were not tried yet.
 
-With [turbo mode](#turbo-mode) and the [calibrated matrices](#calibrated-matrices), the default, against `--turbo off
---matrices off`. Four rounds in turns, with other programs open:
+[Turbo mode](#turbo-mode) with the [calibrated matrices](#calibrated-matrices) against `--turbo off --matrices off`.
+The default, `--turbo off` with the matrices, is about as fast as the first column. Four rounds in turns, with other programs open:
 
-| tokens/s | without | default | |
+| tokens/s | without | `--turbo on` | |
 |---|---|---|---|
 | chat, the likeliest words | 31.3 | 53.5 | +71% |
 | code, the same | 33.0 | 63.2 | +92% |

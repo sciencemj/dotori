@@ -714,7 +714,7 @@ class Talk(Burrow[None]):
                 yield Static(acorn(), id="acorn")
                 yield Static(id="words")
         yield Question(
-            placeholder="Ask, or: /picture FILE question  /think high  /turbo off  /settings  /exit"
+            placeholder="Ask, or: /picture FILE question  /think high  /turbo on  /settings  /exit"
         )
         yield Static(id="ground")
         yield Static("⏎ send   ^J new line   esc stop   ↑ last question   ^D quit", id="hints")

@@ -66,10 +66,11 @@ GROUPS = {
             ("on", "off"),
         ),
         "turbo": Setting(
-            "on",
+            "off",
             "Turbo mode",
             "make the words of an answer come faster, in the ways that `Turbo mode in detail` "
-            "lists. An answer may then be a little different",
+            "lists. With fewer than 8 experts (`Experts for a word`) wrong words slip in more "
+            "often, above all in Korean, and an answer may repeat itself without end",
             ("on", "off"),
         ),
     },
