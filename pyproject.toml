@@ -15,7 +15,7 @@ pictures = ["pillow>=11"]
 
 [project.urls]
 Repository = "https://github.com/sciencemj/dotori"
-Model = "https://huggingface.co/sciencemj/Qwen4-35B-A3B-4bit-on-ssd"
+Model = "https://huggingface.co/sciencemj/Qwen4-35B-A3B-4bit-dotori-16GB-Mac"
 
 [project.scripts]
 dotori = "dotori.cli:main"

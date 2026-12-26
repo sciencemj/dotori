@@ -7,7 +7,7 @@
 
 **Qwen4-35B-A3B**를 Apple Silicon Mac에서 **메모리 약 7.2GB**로 돌립니다. 속도는 초당 40~60토큰입니다.
 
-[English](README.md) · [Hugging Face 모델](https://huggingface.co/sciencemj/Qwen4-35B-A3B-4bit-on-ssd)
+[English](README.md) · [Hugging Face 모델](https://huggingface.co/sciencemj/Qwen4-35B-A3B-4bit-dotori-16GB-Mac)
 
 이 모델은 4비트로 줄여도 31GB라 대부분의 Mac 메모리에 들어가지 않습니다. 하지만 토큰 하나를 만들 때 층마다 전문가
 256개 중 8개만 씁니다. 그래서 전문가는 SSD에 두고 최근에 쓴 것만 메모리에 둡니다.
@@ -154,7 +154,7 @@ for chunk in client.chat.completions.create(model="qwen4-35b-a3b", messages=ques
 모델의 것인지 dotori가 알 수 없습니다. 이 모델이 맞다면 파일을 받아 직접 지정하세요.
 
 ```bash
-uvx hf download sciencemj/Qwen4-35B-A3B-4bit-on-ssd matrices.safetensors --revision matrices --local-dir .
+uvx hf download sciencemj/Qwen4-35B-A3B-4bit-dotori-16GB-Mac matrices.safetensors --revision matrices --local-dir .
 dotori --model ~/models/qwen4 --matrices matrices.safetensors
 ```
 

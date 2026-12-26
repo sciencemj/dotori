@@ -7,7 +7,7 @@ that with the experts of a large model. **D**isk-**O**ffloaded **T**ransformer, 
 
 Run **Qwen4-35B-A3B** on an Apple Silicon Mac in **about 7.2 GB of memory**, at 40 to 60 tokens a second.
 
-[한국어](https://github.com/sciencemj/dotori/blob/main/README.ko.md) · [Model on Hugging Face](https://huggingface.co/sciencemj/Qwen4-35B-A3B-4bit-on-ssd)
+[한국어](https://github.com/sciencemj/dotori/blob/main/README.ko.md) · [Model on Hugging Face](https://huggingface.co/sciencemj/Qwen4-35B-A3B-4bit-dotori-16GB-Mac)
 
 In 4 bits the model is 31 GB, too big for the memory of most Macs. But for each token it uses only 8 of the 256
 experts in every layer. This engine leaves the experts on the SSD and keeps only those used last in memory.
@@ -178,7 +178,7 @@ The differences in the questions may be chance (p = 0.5, and 0.2 for the Korean 
 whether the matrices belong to it: if it holds this model, download the file and name it.
 
 ```bash
-uvx hf download sciencemj/Qwen4-35B-A3B-4bit-on-ssd matrices.safetensors --revision matrices --local-dir .
+uvx hf download sciencemj/Qwen4-35B-A3B-4bit-dotori-16GB-Mac matrices.safetensors --revision matrices --local-dir .
 dotori --model ~/models/qwen4 --matrices matrices.safetensors
 ```
 

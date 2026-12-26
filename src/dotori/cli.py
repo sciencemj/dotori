@@ -14,6 +14,8 @@ from typing import Any
 
 from dotori import settings
 
+# The name it had before "-dotori-16GB-Mac"; Hugging Face leads from there to the new one. Files are
+# kept under the name asked for: with the new one, who has the model would download it all again.
 REPO = "sciencemj/Qwen4-35B-A3B-4bit-on-ssd"
 SIGHT = "vision.safetensors"  # the part of the model that sees pictures
 DRAFT = "mtp.safetensors"  # the part that guesses words
