@@ -23,6 +23,8 @@ jobs:
       - name: The tag is the version
         run: test "v$(uv version --short)" = "$GITHUB_REF_NAME"
       - run: uv build
+      - name: The part in C is in it
+        run: unzip -l dist/*.whl | grep nonstop.dylib
       - run: uvx --from dist/*.whl dotori --help
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:

@@ -26,8 +26,20 @@ dev = ["pytest>=9", "ruff>=0.14", "pillow>=11"]
 compare = ["mlx-vlm>=0.8.3"]
 
 [build-system]
-requires = ["uv_build>=0.9,<1"]
-build-backend = "uv_build"
+requires = ["hatchling>=1.27"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.hooks.custom]
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/dotori"]
+artifacts = ["src/dotori/nonstop.dylib"]
+
+[tool.hatch.build.targets.sdist]
+only-include = ["src", "hatch_build.py"]
+
+[tool.uv]
+cache-keys = [{ file = "pyproject.toml" }, { file = "hatch_build.py" }, { file = "src/dotori/nonstop.c" }]
 
 [tool.ruff]
 line-length = 100

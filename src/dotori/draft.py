@@ -43,10 +43,20 @@ class Draft:
         if weights:
             raise ValueError(f"unexpected weights: {sorted(weights)[:4]}")
         mx.eval(self.norms, self.enter, self.bank, self.L, self.end)
-        self.begin, self.look, self.attend, self.close = (
-            mx.compile(f) for f in (self._begin, model.look, model.attend, self._close)
+        self.begin, self.look, self.attend = (
+            mx.compile(f) for f in (self._begin, model.look, model.attend)
         )
+        self.shorten(None)
         self.start()
+
+    def shorten(self, words: np.ndarray | None) -> None:
+        """From now on guesses are among these words only: scoring all 248,320 takes most of the
+        time of a guess. It needs a copy of their rows, 55 MB for 47,701. None: all words again."""
+        end = self.model.end[1]
+        if words is not None:
+            mx.eval(end := [a[mx.array(words)] for a in end])
+        self.words, self.end = words, [self.end[0], end]
+        self.close = mx.compile(self._close)
 
     def start(self) -> None:
         """For a new answer. What was said before it is not read: that would make the guesses only
@@ -78,7 +88,8 @@ class Draft:
         ids, h, back, shared, x, share, _ = self.attend(self.L, self.L, y, open_, h, back)
         best, sure, h = self.close([h, back, shared, x, share, ids, *self.bank])
         mx.eval(best, sure, h, [a for a in self.held[:4] if a is not None])
-        return best.item(), sure.item(), h
+        word = best.item()
+        return word if self.words is None else int(self.words[word]), sure.item(), h
 
     def guess(self, tokens: list[int], hidden: mx.array) -> list[int]:
         """The words that probably follow `tokens`, which are said."""
