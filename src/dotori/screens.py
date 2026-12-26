@@ -647,7 +647,7 @@ class Talk(Burrow[None]):
                 yield Static(acorn(), id="acorn")
                 yield Static(id="words")
         yield Question(
-            placeholder="Ask something, or: /picture FILE question  /think high  /settings  /exit"
+            placeholder="Ask, or: /picture FILE question  /think high  /turbo off  /settings  /exit"
         )
         yield Static(id="ground")
         yield Static("⏎ send   ^J new line   esc stop   ↑ last question   ^D quit", id="hints")
@@ -697,6 +697,15 @@ class Talk(Burrow[None]):
             self.chat.think(effort)
         yield "note", f"Thinking: {self.chat.effort} ({', '.join(settings.THINK)})"
 
+    def switch(self, turbo: str) -> Iterator[tuple[str, str]]:
+        from dotori.cli import turbo_mode
+
+        before = turbo_mode(self.chat.engine)
+        if turbo:
+            self.chat.switch(turbo)
+        if turbo_mode(self.chat.engine) == before:  # `look` tells what is new
+            yield "note", before
+
     def adopt(self, new: dict[str, Any]) -> None:
         if self.chat:
             vars(self.args).update(new)
@@ -734,7 +743,7 @@ class Talk(Burrow[None]):
             return self.open_settings()
         if not text or self.busy:  # what is written stays there
             return
-        from dotori.cli import dropped, thinking
+        from dotori.cli import dropped, value_of
 
         self.question.sent()
         self.busy, self.said, self.thought, self.kind = True, "", "", ""
@@ -742,8 +751,10 @@ class Talk(Burrow[None]):
         self.wait = Static(classes="quiet")
         await self.log_.mount(Static(Text(text), classes="you"), self.wait)
         self.log_.anchor()
-        if (effort := thinking(text)) is not None:
+        if (effort := value_of("/think", text)) is not None:
             self.thread.submit(self.work, lambda: self.think(effort))
+        elif (turbo := value_of("/turbo", text)) is not None:
+            self.thread.submit(self.work, lambda: self.switch(turbo))
         else:
             self.thread.submit(self.work, lambda: self.chat.ask(*dropped(text)))
 

@@ -42,7 +42,8 @@ as high as it has experts in memory, and bright where one was just fetched from 
 dotori only prints text.
 
 In a conversation `/think high` changes how long it thinks from the next answer on, and `/think` shows it. After such a
-change the next question reads the whole conversation again. `/settings` opens the settings and Esc goes back to the
+change the next question reads the whole conversation again. `/turbo off` and `/turbo on` switch [turbo mode](#turbo-mode)
+for this conversation, and `/turbo` shows it. `/settings` opens the settings and Esc goes back to the
 conversation. Thinking, context length, sampling and turbo mode then count from the next answer on, the rest from the next
 start on.
 

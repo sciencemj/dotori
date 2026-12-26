@@ -114,6 +114,11 @@ class Chat:
         how = settings.sampling(self.args, thinking=self.effort != "off")
         self.pick = make_sampler(*how, top_k=self.args.top_k)
 
+    def switch(self, turbo: str) -> None:
+        """Turbo mode "on" or "off", for this conversation."""
+        self.args.turbo = settings.check("turbo", turbo)
+        self.tune()
+
     def tune(self) -> None:
         """Turbo mode as `args` have it now, from the next answer on."""
         from dotori.turbo import turbo
@@ -317,10 +322,11 @@ def arguments(given: list[str] | None = None) -> Any:
     return args
 
 
-def thinking(line: str) -> str | None:
-    """What /think is to be set to, "" if it is only asked for; None: that is not the command."""
-    command, _, rest = line.partition(" ")
-    return rest.strip() if command == "/think" else None
+def value_of(command: str, line: str) -> str | None:
+    """What /think or /turbo is to be set to, "" if it is only asked for; None: the line is not that
+    command."""
+    first, _, rest = line.partition(" ")
+    return rest.strip() if first == command else None
 
 
 def dropped(line: str) -> tuple[list[str], str]:
@@ -385,7 +391,12 @@ def main() -> None:
         if question:
             print()
             try:
-                if (effort := thinking(question)) is None:
+                if (turbo := value_of("/turbo", question)) is not None:
+                    if turbo:
+                        chat.switch(turbo)
+                    print(f"{GREY}{turbo_mode(chat.engine)}{PLAIN}\n")
+                    continue
+                if (effort := value_of("/think", question)) is None:
                     say(chat, *dropped(question))
                     continue
                 if effort:

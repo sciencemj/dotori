@@ -208,8 +208,12 @@ def test_a_script_can_ask_a_question_a_line(
     class Noted(Chat):
         def __init__(self, args: Any, folder: Path):
             super().__init__()
+            self.args.turbo = "on"
             self.engine.turbo = SimpleNamespace(experts=8)
             chats.append(self)
+
+        def tune(self) -> None:
+            self.engine.turbo = SimpleNamespace(experts=8) if self.args.turbo == "on" else None
 
         def ask(self, files: list[str], question: str) -> Iterator[tuple[str, str]]:
             asked.append((self.effort, question))
@@ -225,6 +229,9 @@ def test_a_script_can_ask_a_question_a_line(
             "/think hard",
             "/think  xhigh ",
             "/th?",
+            "/turbo off",
+            "/turbo",
+            "/turbo maybe",
             "/exit",
             "No",
         ]
@@ -248,6 +255,7 @@ def test_a_script_can_ask_a_question_a_line(
     assert told == "turbo mode on\n"
     assert out.count("Thinking: off") == 2 and out.count("Thinking: xhigh") == 1
     assert "must be one of: off, low, high, xhigh" in out
+    assert out.count("turbo mode off") == 2 and "must be one of: on, off" in out
 
 
 # The screen
@@ -580,6 +588,21 @@ def test_the_screen_says_whether_turbo_mode_is_on(tmp_path: Path, monkeypatch: p
         await until(lambda: notes()[-1].startswith("turbo mode on, with 8 experts"))
         engine.matrices = Path("better.safetensors")
         await until(lambda: notes()[-1] == "turbo mode on")
+        screen.question.insert("/turbo off")
+        await pilot.press("enter")
+        await until(lambda: notes()[-1] == "turbo mode off" and not screen.question.border_title)
+        for command, note in (
+            ("/turbo", "turbo mode off"),
+            ("/turbo off", "turbo mode off"),
+            ("/turbo maybe", "must be one of: on, off"),
+        ):
+            before = len(notes())
+            await ask(screen, pilot, command)
+            await until(lambda before=before: len(notes()) == before + 1)
+            assert notes()[-1] == note
+        await ask(screen, pilot, "/turbo on")
+        await until(lambda: notes()[-1] == "turbo mode on")
+        assert engine.read == []  # none of it was a question
         engine.trouble = "it failed"
         await until(lambda: notes()[-1].endswith("stops at every layer: it failed"))
 
