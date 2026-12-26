@@ -19,7 +19,7 @@ from textual.widgets import Collapsible, Markdown, Static
 
 from dotori import cli, screens
 from dotori.acorn import ACORN, NOW
-from dotori.screens import Settings, Talk, ground
+from dotori.screens import Canvas, Settings, Sketch, Talk, ground
 
 
 class State:
@@ -333,6 +333,27 @@ def test_the_screen_shows_question_thoughts_and_answer():
     assert "".join(screen.record) == (
         "> 이건 도토리야?\n\n**Yes** it is.\n\n> Sure?\n\n"  # the second one only thought
     )
+
+
+def test_a_drawing_is_shown_while_it_is_written_and_its_code_folded():
+    svg = '<svg viewBox="0 0 20 10">_<rect width="20" height="10" fill="red"/>_' + "<g/>_" * 20
+    chat = Slow(f"</think>Look:\n```svg\n{svg}</svg>_\n```\n_That was it.", think="low")
+
+    async def use(screen: Talk, pilot: Any) -> None:
+        screen.question.insert("Draw")
+        await pilot.press("enter")
+        await until(lambda: screen.query(Sketch) and screen.query_one(Canvas).strips)
+        assert screen.busy and not screen.query_one(Sketch).box.collapsed
+        await until(lambda: not screen.busy)
+        sketch = screen.query_one(Sketch)
+        assert sketch.box.collapsed and sketch.code == svg.replace("_", "") + "</svg>"
+        assert [m.source.strip() for m in screen.query(Markdown)] == ["Look:", "That was it."]
+        colours = {str(s.style) for strip in screen.query_one(Canvas).strips for s in strip}
+        assert colours == {"#ff0000 on #ff0000"}
+        assert sketch.canvas.size.height == len(sketch.canvas.strips) > 3
+        assert "```svg" in screen.record[-1]  # what stays in the terminal has the code
+
+    on_screen(lambda: chat, use)
 
 
 def test_keys_of_the_question():

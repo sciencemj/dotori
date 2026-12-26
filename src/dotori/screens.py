@@ -1,6 +1,7 @@
 """The full-screen part. dotori is Korean for acorn: the experts of the model are the acorns, buried
 on the SSD, and memory is the store for those used last."""
 
+import asyncio
 import math
 import os
 import shutil
@@ -13,19 +14,26 @@ from pathlib import Path
 from queue import SimpleQueue
 from typing import Any
 
+import numpy as np
+from rich.color import Color
+from rich.segment import Segment
+from rich.style import Style
 from rich.text import Text
 from textual import events
 from textual.app import App, ComposeResult
 from textual.binding import Binding
-from textual.containers import Container, VerticalScroll
+from textual.containers import Container, Vertical, VerticalScroll
 from textual.message import Message
 from textual.screen import Screen
+from textual.strip import Strip
 from textual.theme import Theme
+from textual.widget import Widget
 from textual.widgets import Collapsible, Input, Markdown, OptionList, Static, TextArea
 from textual.widgets.option_list import Option
 
 from dotori import settings
 from dotori.acorn import ACORN, COLOURS, FREE, INK, NEXT, NOW, PIXELS, SOFT, SOIL
+from dotori.drawing import Drawing, Parts
 
 LIGHT = COLOURS["h"]
 SMALL = "▀", f"{COLOURS['c']} on {COLOURS['n']}"  # an acorn of one letter; the emoji is a chestnut
@@ -594,6 +602,61 @@ def ground(held: list[tuple[int, int]], new: set[tuple[int, int]], layers: int =
     return text
 
 
+class Canvas(Widget):
+    """A picture of letters that hold two pixels each, one above the other."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.strips: list[Strip] = []
+
+    def show(self, pixels: np.ndarray) -> None:
+        wide = pixels.shape[1]
+        self.strips = []
+        for above, below in zip(pixels[::2].tolist(), pixels[1::2].tolist(), strict=True):
+            line = [
+                Segment("▀", Style(color=Color.from_rgb(*a), bgcolor=Color.from_rgb(*b)))
+                for a, b in zip(above, below, strict=True)
+            ]
+            self.strips.append(Strip(line, wide).simplify())
+        self.styles.width, self.styles.height = wide, len(self.strips)
+        self.refresh()
+
+    def render_line(self, y: int) -> Strip:
+        return self.strips[y] if y < len(self.strips) else Strip.blank(self.size.width)
+
+
+class Sketch(Vertical):
+    """A drawing of the model while it writes it: the picture, and the code below it."""
+
+    EVERY = 0.2  # seconds
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.drawing, self.code, self.painted = Drawing(), "", 0.0
+        self.canvas, self.lines = Canvas(), Static()
+        self.box = Collapsible(self.lines, title="Drawing", collapsed=False)
+
+    def compose(self) -> ComposeResult:
+        yield self.canvas
+        yield self.box
+
+    async def write(self, new: str, room: tuple[int, int], end: bool = False) -> None:
+        """`room`: letters and lines that the picture may take."""
+        self.code += new
+        self.drawing.feed(new)
+        # while it is written only the end of it, not to push the picture away
+        self.lines.update(Text(self.code if end else "\n".join(self.code[-600:].splitlines()[-4:])))
+        if end or time.monotonic() - self.painted > self.EVERY:
+            columns, rows = room
+            pixels = await asyncio.to_thread(self.drawing.paint, columns, 2 * rows)
+            self.painted = time.monotonic()
+            if pixels is not None:
+                self.canvas.show(pixels)
+        if end:
+            self.box.title = f"SVG, {len(self.code):,} letters"
+            self.box.collapsed = bool(self.canvas.strips)
+
+
 class Talk(Burrow[None]):
     """A conversation. The model works in a thread of its own, which says in `news` what it has
     done; the screen looks there a few times a second, so that it does not hold up the model."""
@@ -617,6 +680,8 @@ class Talk(Burrow[None]):
     CollapsibleTitle:hover, CollapsibleTitle:focus {{ background: {FREE}; color: {INK}; }}
     Collapsible Contents {{ padding: 0 0 0 2; color: {SOFT}; }}
     Markdown {{ background: {SOIL}; padding: 0; margin: 0; }}
+    Sketch {{ height: auto; }}
+    Canvas {{ height: 0; margin: 0 0 1 0; }}
     Question, Question:focus {{
         height: auto; max-height: 8; margin: 0 1; padding: 0 1;
         border: round {ACORN}; background: {SOIL}; background-tint: {SOIL} 0%;
@@ -635,6 +700,8 @@ class Talk(Burrow[None]):
         self.failed: BaseException | None = None
         self.record: list[str] = []  # what stays in the terminal afterwards
         self.busy = False  # with an answer
+        self.answer: Markdown | None = None  # its text since the last drawing
+        self.sketch: Sketch | None = None  # the drawing it is at
         self.held: set[tuple[int, int]] = set()
         self.turbo = "turbo mode off"  # what was said of it last
         self.ticks = 0
@@ -747,6 +814,7 @@ class Talk(Burrow[None]):
 
         self.question.sent()
         self.busy, self.said, self.thought, self.kind = True, "", "", ""
+        self.parts, self.answer, self.sketch = Parts(), None, None
         self.record.append(f"> {text}\n\n")
         self.wait = Static(classes="quiet")
         await self.log_.mount(Static(Text(text), classes="you"), self.wait)
@@ -803,12 +871,31 @@ class Talk(Burrow[None]):
         else:
             if self.kind != "said":
                 self.fold()
-                self.answer = Markdown()
-                await self.log_.mount(self.answer, before=self.wait)
             self.said += text
             self.record[-1] += text
-            await self.answer.append(text)
+            await self.say(text)
         self.kind = kind
+
+    async def say(self, text: str, end: bool = False) -> None:
+        """A piece of the answer: text, or of a drawing."""
+        for kind, new in self.parts.feed(text, end):
+            if kind == "text":
+                if not self.answer:
+                    if not new.strip():
+                        continue
+                    self.answer = Markdown()
+                    await self.log_.mount(self.answer, before=self.wait)
+                await self.answer.append(new)
+                continue
+            self.answer = None
+            if not self.sketch:
+                self.sketch = Sketch()
+                await self.log_.mount(self.sketch, before=self.wait)
+            size = self.log_.scrollable_content_region
+            room = max(1, size.width), max(4, size.height - 8)
+            await self.sketch.write(new, room, end=kind == "done")
+            if kind == "done":
+                self.sketch = None
 
     def fold(self) -> None:
         if self.thought:
@@ -819,6 +906,7 @@ class Talk(Burrow[None]):
     async def end(self) -> None:
         self.busy = False
         if self.kind == "said":
+            await self.say("", end=True)
             self.record[-1] = self.record[-1].rstrip() + "\n\n"
         if self.kind:
             c = self.chat
