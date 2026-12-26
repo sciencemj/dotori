@@ -228,6 +228,35 @@ def test_a_new_conversation_and_back_to_the_one_before(conversations: Path):
     assert len(files) == 2 and {f.stat().st_mode & 0o777 for f in files} == {0o600}
 
 
+def test_a_drawing_opens_in_the_browser(monkeypatch: pytest.MonkeyPatch):
+    opened: list[Path] = []
+    real = screens.subprocess.run
+
+    def run(command: list[Any], **more: Any) -> Any:
+        if command[0] != "/usr/bin/open":  # what paints
+            return real(command, **more)
+        opened.append(command[1])
+        return SimpleNamespace(returncode=0)
+
+    monkeypatch.setattr(screens.subprocess, "run", run)
+    one, two = (f'<svg viewBox="0 0 {n} 9"><path d="M0 0"/></svg>' for n in (1, 2))
+    chat = Chat(f"{one}\n\nand\n\n{two}\n", think="off")
+
+    async def use(screen: Talk, pilot: Any) -> None:
+        for question in ("/open", "Draw", "/open"):
+            screen.question.insert(question)
+            await pilot.press("enter")
+            await until(lambda: not screen.busy and not screen.question.text)
+            await pilot.pause(0.1)
+        assert "no drawing yet" in say(screen, ".note") and len(chat.messages) == 2
+
+    on_screen(lambda: chat, use)
+    (page,) = opened
+    assert '<img src="drawing.svg"' in page.read_text()
+    svg = page.with_name("drawing.svg").read_text()
+    assert 'viewBox="0 0 2 9"' in svg and 'xmlns="http://www.w3.org/2000/svg"' in svg
+
+
 def test_a_broken_file_does_not_hide_the_other_conversations(conversations: Path):
     pixels = np.arange(12, dtype=np.uint8).reshape(2, 2, 3)
     parts = [

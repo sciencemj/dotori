@@ -57,7 +57,7 @@ start on.
 
 Ask for a drawing as SVG, and the picture appears on that screen while the model writes it; its code folds away below. macOS
 paints it, without scripts, files or web addresses that the code may name. A letter holds two pixels, so thin lines and
-small text get blurred.
+small text get blurred: `/open` shows the last drawing sharp in your browser, and says where its file is.
 
 ### Pictures
 

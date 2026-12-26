@@ -33,7 +33,7 @@ from textual.widgets.option_list import Option
 
 from dotori import history, settings
 from dotori.acorn import ACORN, COLOURS, FREE, INK, NEXT, NOW, PIXELS, SOFT, SOIL
-from dotori.drawing import Drawing, Parts
+from dotori.drawing import Drawing, Parts, page
 
 LIGHT = COLOURS["h"]
 SMALL = "▀", f"{COLOURS['c']} on {COLOURS['n']}"  # an acorn of one letter; the emoji is a chestnut
@@ -664,7 +664,7 @@ class Sketch(Vertical):
             if pixels is not None:
                 self.canvas.show(pixels)
         if end:
-            self.box.title = f"SVG, {len(self.code):,} letters"
+            self.box.title = f"SVG, {len(self.code):,} letters (/open: in the browser)"
             self.box.collapsed = bool(self.canvas.strips)
 
 
@@ -861,6 +861,9 @@ class Talk(Burrow[None]):
         if text in ("/settings", "/setting"):  # also during an answer, which goes on
             self.question.sent()
             return self.open_settings()
+        if text == "/open":
+            self.question.sent()
+            return await self.browse()
         if not text or self.busy:  # what is written stays there
             return
         from dotori.cli import value_of
@@ -936,6 +939,20 @@ class Talk(Burrow[None]):
             await self.chosen()
             if done := event.option_list.pick(str(event.option_id)):
                 await done
+
+    async def browse(self) -> None:
+        """The last finished drawing, in the browser."""
+        drawn = [s for s in self.query(Sketch) if s is not self.sketch]
+        if drawn:
+            file = page(drawn[-1].code)
+            done = await asyncio.to_thread(subprocess.run, ["/usr/bin/open", file])
+            told = f"The drawing: {file.with_suffix('.svg')}"
+            if done.returncode:
+                told += " (no browser could be opened)"
+        else:
+            told = "There is no drawing yet."
+        before = self.wait if self.busy else None
+        await self.log_.mount(Static(Text(told), classes="note"), before=before)
 
     async def empty(self) -> None:
         """For another conversation."""

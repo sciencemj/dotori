@@ -96,6 +96,30 @@ class Parts:
             yield "done", ""
 
 
+def named(code: str) -> str:
+    """With the names in its first tag that make it an SVG by itself."""
+    tag = code[: code.index(">") + 1] if ">" in code else code
+    for key, space in ("xmlns", SVG), ("xmlns:xlink", XLINK):
+        if f"{key}=" not in tag:
+            code = code.replace("<svg", f'<svg {key}="{space}"', 1)
+    return code
+
+
+def page(code: str) -> Path:
+    """A web page with the drawing as the model wrote it, beside it as `drawing.svg`. In an <img>
+    a browser neither runs what is in it nor gets anything for it from elsewhere."""
+    folder = Path(tempfile.mkdtemp(prefix="dotori-"))
+    (folder / "drawing.svg").write_text(named(code))
+    page = folder / "drawing.html"
+    page.write_text(
+        '<!doctype html><meta charset="utf-8"><title>dotori</title>'
+        "<style>body{margin:0;height:100vh;background:#fff}"
+        "img{width:100%;height:100%;object-fit:contain}</style>"
+        '<img src="drawing.svg" alt="">'
+    )
+    return page
+
+
 class Drawing:
     """An SVG that may not be finished yet."""
 
@@ -111,10 +135,7 @@ class Drawing:
             self.over = True
             return
         if self.root is None:  # `Parts` gives the whole first tag at once
-            tag = new[: new.index(">") + 1] if ">" in new else new
-            for key, space in ("xmlns", SVG), ("xmlns:xlink", XLINK):
-                if f"{key}=" not in tag:
-                    new = new.replace("<svg", f'<svg {key}="{space}"', 1)
+            new = named(new)
         try:
             self.parser.feed(new)
             for _, element in self.parser.read_events():
