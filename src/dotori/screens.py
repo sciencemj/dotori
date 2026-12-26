@@ -620,6 +620,7 @@ class Talk(Burrow[None]):
     Question, Question:focus {{
         height: auto; max-height: 8; margin: 0 1; padding: 0 1;
         border: round {ACORN}; background: {SOIL}; background-tint: {SOIL} 0%;
+        border-title-color: {SOIL}; border-title-background: {LIGHT}; border-title-style: bold;
     }}
     #ground {{ height: 1; padding: 0 2; }}
     #hints {{ height: 1; padding: 0 2; color: {SOFT}; }}
@@ -823,8 +824,8 @@ class Talk(Burrow[None]):
         c = self.chat
         think = c.effort if c else self.args.think
         text = Text.assemble(SMALL, (" dotori", f"bold {INK}"), no_wrap=True, overflow="ellipsis")
-        turbo = "turbo mode on · " if c and c.engine.turbo else ""
-        text.append(f"   {turbo}think {think} · {c.size if c else 0:,} / {self.args.context:,} ")
+        self.question.border_title = "turbo mode on" if c and c.engine.turbo else ""
+        text.append(f"   think {think} · {c.size if c else 0:,} / {self.args.context:,} ")
         self.tell("#status", text.append(f"tokens · {memory_gb():.1f} GB"))
 
         held = c.held() if c else []

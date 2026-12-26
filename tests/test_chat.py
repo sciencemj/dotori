@@ -572,10 +572,10 @@ def test_the_screen_says_whether_turbo_mode_is_on(tmp_path: Path, monkeypatch: p
             await pilot.press("right", "escape")
 
         await until(lambda: notes() == ["turbo mode on"])
-        assert "turbo mode on" in say(screen, "#status")
+        await until(lambda: screen.question.border_title == "turbo mode on")
         await switch()
         await until(lambda: notes()[-1] == "turbo mode off")
-        await until(lambda: "turbo" not in say(screen, "#status"))
+        await until(lambda: not screen.question.border_title)
         await switch()
         await until(lambda: notes()[-1].startswith("turbo mode on, with 8 experts"))
         engine.matrices = Path("better.safetensors")
