@@ -4,7 +4,6 @@ import json
 import os
 import signal
 import subprocess
-import tempfile
 import threading
 from collections.abc import Iterator
 from contextlib import contextmanager, nullcontext, redirect_stderr
@@ -16,6 +15,7 @@ from typing import Any
 from dotori import history
 from dotori.server import MODEL, opened
 
+EXTENSION = Path(__file__).with_name("pi.js")
 KEY = "DOTORI_API_KEY"  # in the environment of pi
 # pi's levels of thinking and what it sends for them; it does not offer those with None. Without
 # "off" it would send nothing for that, and the server take the level of its settings.
@@ -80,21 +80,18 @@ def serving(args: Any) -> Iterator[None]:
 
 
 def run(args: Any) -> int:
-    """Runs until pi ends, and gives its exit status."""
+    """Runs until pi ends, and gives its exit status. The files of pi stay as they are: it gets
+    the model from an extension, for this run only."""
     if running := there(args):
         print(f"Using the dotori that runs at {host(args)}:{args.port}, with its settings.")
-    with tempfile.TemporaryDirectory() as folder, nullcontext() if running else serving(args):
-        # an extension, for this run only: the files of pi stay as they are
-        extension = Path(folder, "dotori.js")
-        extension.write_text(
-            f'export default (pi) => pi.registerProvider("dotori", {json.dumps(provider(args))});\n'
-        )
+    with nullcontext() if running else serving(args):
         # Before what the user gave, which counts where both say something.
-        flags = ["--extension", str(extension), "--model", f"dotori/{MODEL}"]
+        flags = ["--extension", str(EXTENSION), "--model", f"dotori/{MODEL}"]
         flags += ["--thinking", args.think]
         before = signal.signal(signal.SIGINT, lambda *_: None)  # Ctrl-C is for pi
         try:
-            env = {**os.environ, KEY: args.api_key or "none"}
+            env = {**os.environ, "DOTORI_PI": json.dumps(provider(args))}
+            env[KEY] = args.api_key or "none"
             return subprocess.run(["pi", *flags, *args.rest], env=env).returncode
         finally:
             signal.signal(signal.SIGINT, before)

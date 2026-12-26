@@ -1,6 +1,9 @@
 """`dotori pi` with a stand-in for pi that tells what it got and asks the server a question."""
 
 import json
+import os
+import shutil
+import subprocess
 import sys
 from collections.abc import Iterator
 from contextlib import contextmanager
@@ -20,10 +23,7 @@ from dotori.server import Brain, Server  # noqa: E402
 PI = """#!{python}
 import json, os, sys, urllib.request
 given = sys.argv[1:]
-code = open(given[given.index("--extension") + 1]).read()
-before, after = 'export default (pi) => pi.registerProvider("dotori", ', ");\\n"
-assert code.startswith(before) and code.endswith(after)
-provider = json.loads(code[len(before):-len(after)])
+provider = json.loads(os.environ["DOTORI_PI"])
 model, key = provider["models"][0]["id"], os.environ[provider["apiKey"][1:]]
 body = {{"model": model, "messages": [{{"role": "user", "content": "Hi"}}]}}
 head = {{"Content-Type": "application/json", "Authorization": "Bearer " + key}}
@@ -89,7 +89,7 @@ def test_the_server_runs_as_long_as_pi(
     model = provider["models"][0]
     assert (model["contextWindow"], model["maxTokens"]) == (5000, 5000)
     assert model["thinkingLevelMap"]["off"] == "none"
-    assert not Path(given[1]).exists() and servers[0].brain.engine.closed
+    assert given[:2] == ["--extension", str(pi.EXTENSION)] and servers[0].brain.engine.closed
     # the screen is for pi: the server's lines are in a file
     assert capfd.readouterr().err == "on the screen\n"
     assert "tokens read" in (pi.history.folder().parent / "pi.log").read_text()
@@ -107,6 +107,49 @@ def test_a_server_that_runs_already_is_used_and_left_alone(
     finally:
         end(server)
     assert not pi.there(args)
+
+
+INSIDE = """
+import extension from {file!r};
+const told = [], pi = {{
+  registerProvider: (name, provider) => told.push([name, provider.models[0].id]),
+  on: (event, act) => (pi[event] = act),
+  registerCommand: (name, command) => (pi[name] = command),
+}};
+const setStatus = (_, text) => told.push(text ?? null), notify = (...all) => told.push(all);
+const ctx = {{ ui: {{ setStatus, notify }} }};
+extension(pi);
+await pi.session_start({{}}, ctx);
+for (const how of ["on", "", "of", " off "]) await pi.turbo.handler(how, ctx);
+told.push(pi.turbo.getArgumentCompletions("of"), pi.turbo.getArgumentCompletions("on"));
+console.log(JSON.stringify(told));
+"""
+
+
+@pytest.mark.skipif(not shutil.which("node"), reason="needs Node.js, as pi does")
+def test_turbo_mode_inside_pi():
+    server = start(Tokenizer(), Engine, api_key="k")
+    try:
+        provider = json.dumps(pi.provider(of(port=server.server_port)))
+        env = {**os.environ, "DOTORI_PI": provider, pi.KEY: "k"}
+        code = INSIDE.format(file=pi.EXTENSION.as_uri())
+        node = ["node", "--no-warnings", "--input-type=module", "-e", code]
+        out = subprocess.run(node, env=env, capture_output=True, text=True, timeout=30)
+    finally:
+        end(server)
+    assert json.loads(out.stdout or "0") == [
+        ["dotori", "qwen4-35b-a3b"],
+        None,
+        "turbo mode on",
+        ["turbo mode on", "info"],
+        "turbo mode on",
+        ["turbo mode on", "info"],
+        ["Turbo mode: turbo must be one of: on, off.", "error"],
+        None,
+        ["turbo mode off", "info"],
+        [{"value": "off", "label": "off"}],
+        None,
+    ], out.stderr
 
 
 def test_without_pi_nothing_is_opened(monkeypatch: pytest.MonkeyPatch):

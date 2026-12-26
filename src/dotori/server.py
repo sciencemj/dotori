@@ -13,7 +13,7 @@ import time
 import traceback
 import uuid
 from collections.abc import Callable, Iterable, Iterator
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import Future, ThreadPoolExecutor
 from contextlib import closing, contextmanager
 from dataclasses import dataclass, field
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -426,6 +426,17 @@ class Brain:
             [] if asked_in_chinese(messages) else [self.rule],
         )
 
+    def switch(self, how: str) -> Future[None]:
+        """Turbo mode "on" or "off", from the next answer on."""
+
+        def tune() -> None:
+            from dotori.turbo import turbo
+
+            self.args.turbo = how
+            self.engine.tune(turbo(self.args))
+
+        return self.thread.submit(tune)
+
     def start(self, job: Job) -> None:
         self.thread.submit(self.answer, job)
 
@@ -586,8 +597,37 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.write(b"data: " + json.dumps(body).encode() + b"\n\n")
         self.wrote = time.monotonic()
 
+    def at(self, path: str) -> bool:
+        return urlsplit(self.path).path.rstrip("/") == path
+
+    def read(self, sent: bytes) -> Any:
+        # A web page can send other types to any address without being asked for permission.
+        if self.headers.get_content_type() != "application/json":
+            raise Refusal(415, "The Content-Type must be application/json.")
+        try:
+            return json.loads(sent)
+        except (ValueError, RecursionError):
+            raise Refusal(400, "The request is not JSON.") from None
+
+    def turbo(self, how: str = "") -> None:
+        """Not of OpenAI's API: whether turbo mode is on, after it was turned `how`."""
+        from dotori.cli import turbo_mode
+
+        brain = self.server.brain
+        try:
+            if how:
+                brain.switch(how).result(timeout=3)
+        except TimeoutError:  # an answer is being written
+            return self.reply(
+                {"turbo": how, "message": f"turbo mode {how} from the next answer on"}
+            )
+        on = "on" if brain.engine.turbo else "off"
+        self.reply({"turbo": on, "message": turbo_mode(brain.engine)})
+
     def models(self, _: bytes) -> None:
-        if urlsplit(self.path).path.rstrip("/") != "/v1/models":
+        if self.at("/v1/turbo"):
+            return self.turbo()
+        if not self.at("/v1/models"):
             raise Refusal(404, "There are only GET /v1/models and POST /v1/chat/completions.")
         model = {
             "id": MODEL,
@@ -598,15 +638,15 @@ class Handler(BaseHTTPRequestHandler):
         self.reply({"object": "list", "data": [model]})
 
     def chat(self, sent: bytes) -> None:
-        if urlsplit(self.path).path.rstrip("/") != "/v1/chat/completions":
+        if self.at("/v1/turbo"):
+            body = self.read(sent)
+            how = body.get("turbo") if isinstance(body, dict) else None
+            if how not in ("on", "off"):
+                raise Refusal(400, "turbo must be one of: on, off.", "turbo")
+            return self.turbo(how)
+        if not self.at("/v1/chat/completions"):
             raise Refusal(404, "There are only GET /v1/models and POST /v1/chat/completions.")
-        # A web page can send other types to any address without being asked for permission.
-        if self.headers.get_content_type() != "application/json":
-            raise Refusal(415, "The Content-Type must be application/json.")
-        try:
-            body = json.loads(sent)
-        except (ValueError, RecursionError):
-            raise Refusal(400, "The request is not JSON.") from None
+        body = self.read(sent)
         brain = self.server.brain
         job = brain.job(body)
         options = body.get("stream_options")

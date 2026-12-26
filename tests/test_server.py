@@ -99,6 +99,8 @@ class Engine:
         self.processors: list[Any] = []
         self.read_tokens, self.pause, self.running, self.most = 0, 0.0, 0, 0
         self.closed = False
+        self.turbo: Any = None
+        self.trouble, self.matrices = "", "better"
 
     def says(self, text: str, marks: bool = True) -> None:
         self.reply = Tokenizer(marks).encode(text)
@@ -128,6 +130,9 @@ class Engine:
                 yield self.reply.pop(0)
         finally:
             self.running -= 1
+
+    def tune(self, turbo: Any) -> None:
+        self.turbo = turbo
 
     def close(self) -> None:
         self.closed = True
@@ -371,6 +376,36 @@ def test_other_ways_to_get_it_wrong(client: Client):
     assert status({}, Content_Type="text/plain") == 415
     assert status(b"", Content_Length=str(1 << 30)) == 413
     assert status(b"", Content_Length="x") == 411
+
+
+def test_turbo_mode_can_be_switched(client: Client):
+    def turbo(body: Any = b"", method: str = "POST", **more: Any) -> Any:
+        answer = client.send(body, method=method, path="/v1/turbo", **more)
+        said = json.loads(answer.read())
+        return said if answer.status == 200 else answer.status
+
+    assert turbo(method="GET") == {"turbo": "off", "message": "turbo mode off"}
+    assert turbo({"turbo": "on"}) == {"turbo": "on", "message": "turbo mode on"}
+    assert client.engine.turbo.experts == 5 and turbo(method="GET")["turbo"] == "on"
+    for wrong in ({}, {"turbo": "yes"}, {"turbo": ["on"]}, [1], b"{"):
+        assert turbo(wrong) == 400
+    assert turbo({"turbo": "off"}, Content_Type="text/plain") == 415
+    assert turbo({"turbo": "off"}, Host="evil.example") == 403
+    assert client.engine.turbo
+    assert turbo({"turbo": "off"})["turbo"] == "off" and not client.engine.turbo
+
+
+def test_turbo_mode_waits_for_the_answer(client: Client):
+    client.engine.says("</think>" + "a" * 40)
+    client.engine.pause = 0.1
+    asking = threading.Thread(target=client.ask)
+    asking.start()
+    until(lambda: client.engine.running)
+    answer = client.send({"turbo": "on"}, path="/v1/turbo")
+    assert json.loads(answer.read())["message"] == "turbo mode on from the next answer on"
+    assert client.engine.running and not client.engine.turbo
+    asking.join()
+    until(lambda: client.engine.turbo)
 
 
 def test_the_list_of_models(client: Client):

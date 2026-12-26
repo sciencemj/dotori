@@ -133,6 +133,8 @@ for chunk in client.chat.completions.create(model="qwen4-35b-a3b", messages=ques
   (`data:image/jpeg;base64,...`), in requests of up to 16 MB. Web addresses are refused unless you set `web_pictures` to
   `on`: then whoever may use the server decides which addresses this Mac visits. It never visits those of your own
   network, and the pictures of a request may have 32 MB and take 60 seconds together.
+- **Turbo mode:** `GET /v1/turbo` says whether it is on, and `POST /v1/turbo` with `{"turbo": "on"}` or `"off"` switches it
+  from the next answer on, for everyone who uses the server and until it ends.
 - **What it refuses:** videos, sound, `n` above 1, `response_format` (JSON mode), penalties and `logprobs`.
 - **How it chooses words:** as Qwen recommends, with temperature 1.0 and `top_p` 0.95, or 0.7 and 0.8 when it does not
   think. What a request or your settings say goes first.
@@ -165,12 +167,13 @@ dotori --turbo on pi --continue   # before `pi`: flags of dotori; behind it: opt
 
 The model is there as long as pi runs. If a `dotori serve` runs already, pi uses that one and leaves it running. How long a
 conversation may get and how long the model thinks come from the [settings](#settings) of dotori; `/thinking` in pi changes the
-latter. The files of pi stay as they are, so pi by itself does not know this model: go on with an earlier session by
+latter. `/turbo on` and `/turbo off` switch [turbo mode](#turbo-mode) from the next answer on, and `/turbo` shows it; while
+it is on, the bottom of the screen says so. The files of pi stay as they are, so pi by itself does not know this model: go on with an earlier session by
 `dotori pi --session ...` or `dotori pi --continue`. What the server has to say is in `~/.local/state/dotori/pi.log`. Pictures
 need `dotori[pictures]`. pi sums up a conversation when less than 16,000 tokens are left, so keep `context` at 32,000 or more.
 
 To have the model in pi's own list instead, start `dotori serve` yourself and add this to `~/.pi/agent/models.json`. Then
-choose it with `/model`. `contextWindow` is the `context` of dotori, and `apiKey` its `api_key` if you set one:
+choose it with `/model`. There is no `/turbo` then. `contextWindow` is the `context` of dotori, and `apiKey` its `api_key` if you set one:
 
 ```json
 {

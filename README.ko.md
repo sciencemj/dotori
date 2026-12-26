@@ -95,6 +95,8 @@ for chunk in client.chat.completions.create(model="qwen4-35b-a3b", messages=ques
   하고(`data:image/jpeg;base64,...`) 요청 하나는 16MB까지입니다. 인터넷 주소는 `web_pictures`를 `on`으로 바꿔야 받습니다.
   켜면 이 Mac이 어느 주소에 접속할지를 서버를 쓰는 쪽이 정하게 됩니다. 집이나 회사 안쪽 주소에는 접속하지 않고, 요청
   하나의 사진은 모두 합쳐 32MB, 60초까지입니다.
+- **터보 모드:** `GET /v1/turbo`는 켜져 있는지 알려 주고, `POST /v1/turbo`에 `{"turbo": "on"}`이나 `"off"`를 보내면 다음
+  답부터 바뀝니다. 서버를 쓰는 모두에게, 서버를 끌 때까지 적용됩니다.
 - **거절하는 것:** 동영상, 소리, 1보다 큰 `n`, `response_format`(JSON 모드), 페널티, `logprobs`.
 - **단어를 고르는 방식:** Qwen이 권하는 값을 씁니다. 생각할 때는 temperature 1.0, `top_p` 0.95, 생각하지 않을 때는 0.7과
   0.8입니다. 요청이나 설정에 값을 적으면 그 값이 먼저입니다.
@@ -124,12 +126,13 @@ dotori --turbo on pi --continue   # `pi` 앞은 dotori의 옵션, 뒤는 pi에 �
 ```
 
 모델은 pi를 쓰는 동안만 켜져 있습니다. `dotori serve`가 이미 켜져 있으면 그 서버를 쓰고, pi를 끝내도 끄지 않습니다. 대화 길이와
-생각 정도는 dotori의 [설정](#설정)을 따르고, 생각 정도는 pi의 `/thinking`으로 바꿀 수 있습니다. pi의 설정 파일은 고치지 않습니다.
+생각 정도는 dotori의 [설정](#설정)을 따르고, 생각 정도는 pi의 `/thinking`으로 바꿀 수 있습니다. `/turbo on`과 `/turbo off`는
+다음 답부터 [터보 모드](#터보-모드)를 켜고 끄며, `/turbo`는 지금 상태를 보여 줍니다. 켜져 있으면 화면 아래에 표시됩니다. pi의 설정 파일은 고치지 않습니다.
 그래서 `pi`만 실행하면 이 모델이 없습니다. 지난 대화는 `dotori pi --session ...`이나 `dotori pi --continue`로 이어 가세요. 서버가
 남기는 말은 `~/.local/state/dotori/pi.log`에 있습니다. 사진을 쓰려면 `dotori[pictures]`로 설치하세요. pi는 남은 자리가 16,000토큰보다
 적어지면 대화를 요약하므로 `context`는 32,000 이상으로 두세요.
 
-pi의 모델 목록에 늘 넣어 두고 싶으면 `dotori serve`를 직접 켜고 `~/.pi/agent/models.json`에 아래 내용을 넣은 뒤 `/model`로 고르세요.
+pi의 모델 목록에 늘 넣어 두고 싶으면 `dotori serve`를 직접 켜고 `~/.pi/agent/models.json`에 아래 내용을 넣은 뒤 `/model`로 고르세요. 이때는 `/turbo`가 없습니다.
 `contextWindow`에는 dotori의 `context`를 적습니다. `api_key`를 정했다면 `apiKey`에 적습니다.
 
 ```json
