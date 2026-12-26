@@ -81,6 +81,7 @@ def latest(but: Path | None = None) -> list[tuple[Path, str]]:
             began = " ".join(text(load(path)[0]).split())
         except (OSError, ValueError, IndexError):
             continue
+        began = began if len(began) <= 60 else f"{began[:60]}…"
         out.append((path, f"{time.strftime('%m-%d %H:%M', time.localtime(files[path]))}  {began}"))
         if len(out) == SHOWN:
             break

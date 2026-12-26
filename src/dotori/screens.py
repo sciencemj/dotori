@@ -672,12 +672,7 @@ class Choice(OptionList):
     """A question to the user in the conversation. `pick` gets the name of what they choose."""
 
     def __init__(self, title: str, options: dict[str, str], pick: Callable[[str], Any]) -> None:
-        super().__init__(
-            *(
-                Option(Text(text, no_wrap=True, overflow="ellipsis"), name)
-                for name, text in options.items()
-            )
-        )
+        super().__init__(*(Option(Text(text), name) for name, text in options.items()))
         self.border_title, self.pick = title, pick
 
 

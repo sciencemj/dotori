@@ -230,12 +230,16 @@ def test_a_new_conversation_and_back_to_the_one_before(conversations: Path):
 
 def test_a_broken_file_does_not_hide_the_other_conversations(conversations: Path):
     pixels = np.arange(12, dtype=np.uint8).reshape(2, 2, 3)
-    parts = [{"type": "image", "picture": Picture("k", pixels)}, {"type": "text", "text": "What?"}]
+    parts = [
+        {"type": "image", "picture": Picture("k", pixels)},
+        {"type": "text", "text": "What? " * 20},
+    ]
     history.save(history.new(), [{"role": "user", "content": parts}])
     (conversations / "a.json").write_text("{")
     (conversations / "b.json").write_text('[{"role": "user"}]')
     ((file, text),) = history.latest()
-    assert text.endswith("  [picture] What?") and history.latest(but=file) == []
+    assert "  [picture] What? What?" in text and len(text) < 80 and text.endswith("…")
+    assert history.latest(but=file) == []
     picture = history.load(file)[0]["content"][0]["picture"]
     assert picture.key == "k" and (picture.pixels == pixels).all()
 
