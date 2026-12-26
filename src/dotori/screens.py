@@ -160,7 +160,7 @@ class Settings(Told, Screen[None]):
         super().__init__()
         self.live, self.leave = live, "q back" if live else "q quit"
         self.values, wrong = settings.load()
-        self.folded = {"Server", "Advanced"}
+        self.folded = set(settings.FOLDED)
         self.warning = (
             f"The file: {'; '.join(wrong)}. The next change replaces it." if wrong else ""
         )
@@ -203,7 +203,7 @@ class Settings(Told, Screen[None]):
         rows: list[Option] = []
         for group, names in settings.GROUPS.items():
             changed = sum(self.values[n] != s.default for n, s in names.items())
-            if group in ("Server", "Advanced"):
+            if group in settings.FOLDED:
                 sign = "▸" if group in self.folded else "▾"
                 more = f"{len(names)} settings" + (f", {changed} changed" if changed else "")
                 rows.append(Option(Text(f"{sign} {group:22}{more}", LIGHT), id=group))
@@ -339,7 +339,9 @@ STEPS = {
     "All set": "\n\n`dotori settings` changes this later. `dotori serve` is for other programs.",
 }
 LENGTHS = {16000: "a long chat", 64000: "about 120 pages", 128000: "about 250 pages"}
-LIVE = "think", "context", "max_tokens", "temperature", "top_p", "top_k"  # need no new start
+TURBO = "turbo", *settings.GROUPS["Turbo mode in detail"]
+# need no new start
+LIVE = "think", "context", "max_tokens", "temperature", "top_p", "top_k", *TURBO
 EFFORTS = {
     "off": "answers at once",
     "low": "a short thought first",
@@ -633,6 +635,7 @@ class Talk(Burrow[None]):
         self.record: list[str] = []  # what stays in the terminal afterwards
         self.busy = False  # with an answer
         self.held: set[tuple[int, int]] = set()
+        self.turbo = "turbo mode off"  # what was said of it last
         self.ticks = 0
         self.drawn = 0.0, 0.0  # when something new was drawn, and what this thread had worked
 
@@ -697,6 +700,8 @@ class Talk(Burrow[None]):
         if self.chat:
             vars(self.args).update(new)
             self.chat.think(new.get("think", self.chat.effort))
+            if not new.keys().isdisjoint(TURBO):
+                self.chat.tune()
 
     # On the screen:
 
@@ -742,6 +747,8 @@ class Talk(Burrow[None]):
             self.thread.submit(self.work, lambda: self.chat.ask(*dropped(text)))
 
     async def look(self) -> None:
+        from dotori.cli import turbo_mode
+
         self.ticks += 1
         # The longer an answer, the longer it takes to draw: do it less often then, so that at most
         # a fifth of the time goes there and not to the model.
@@ -766,6 +773,10 @@ class Talk(Burrow[None]):
                 await self.add(kind, text)
         if pieces:
             self.drawn = time.monotonic(), time.thread_time()
+        if self.chat and (turbo := turbo_mode(self.chat.engine)) != self.turbo:
+            self.turbo = turbo
+            note = Static(Text(turbo), classes="note")
+            await self.log_.mount(note, before=self.wait if self.busy else None)
         if pieces or self.ticks % 4 == 0:
             self.look_at_all()
 
@@ -812,8 +823,9 @@ class Talk(Burrow[None]):
         c = self.chat
         think = c.effort if c else self.args.think
         text = Text.assemble(SMALL, (" dotori", f"bold {INK}"), no_wrap=True, overflow="ellipsis")
-        text.append(f"   think {think} · {c.size if c else 0:,} / {self.args.context:,} tokens")
-        self.tell("#status", text.append(f" · {memory_gb():.1f} GB"))
+        turbo = "turbo mode on · " if c and c.engine.turbo else ""
+        text.append(f"   {turbo}think {think} · {c.size if c else 0:,} / {self.args.context:,} ")
+        self.tell("#status", text.append(f"tokens · {memory_gb():.1f} GB"))
 
         held = c.held() if c else []
         new = set(held) - self.held if self.busy else set()

@@ -50,6 +50,14 @@ def memory_gb() -> float:
     return raw[9] / 1e9
 
 
+def turbo_mode(engine: Any) -> str:
+    """Whether it is on, for the user."""
+    if not engine.turbo:
+        return "turbo mode off"
+    but = f", but the GPU stops at every layer: {engine.trouble}" if engine.trouble else ""
+    return f"turbo mode on{but}"
+
+
 class Chat:
     """A conversation. It must be used in the thread that made it: MLX wants that."""
 
@@ -58,6 +66,7 @@ class Chat:
 
         from dotori.engine import Engine
         from dotori.lm import no_stray_chinese
+        from dotori.turbo import turbo
 
         self.args, self.folder = args, folder
         self.engine = Engine(
@@ -66,6 +75,7 @@ class Chat:
             fast_gpu=args.fast_gpu == "on",
             kv_bits=int(args.kv_bits),
             draft=args.draft == "on",
+            turbo=turbo(args),
         )
         self.tokenizer = load_tokenizer(folder)
         self.rule = no_stray_chinese(self.tokenizer.get_vocab())
@@ -88,6 +98,12 @@ class Chat:
         self.effort = settings.check("think", effort)
         how = settings.sampling(self.args, thinking=self.effort != "off")
         self.pick = make_sampler(*how, top_k=self.args.top_k)
+
+    def tune(self) -> None:
+        """Turbo mode as `args` have it now, from the next answer on."""
+        from dotori.turbo import turbo
+
+        self.engine.tune(turbo(self.args))
 
     def tokens(self, ask: bool) -> list[Any]:
         from dotori.pictures import place
@@ -200,7 +216,7 @@ class Chat:
 
     def held(self) -> list[tuple[int, int]]:
         """The experts in memory: layer and number. Another thread may ask."""
-        return list(self.engine.pool.where)
+        return self.engine.held()
 
 
 def say(chat: Chat, files: list[str], question: str) -> None:
@@ -337,6 +353,8 @@ def main() -> None:
 
         return Talk(args, lambda: Chat(args, folder)).talk()
     chat = Chat(args, folder)
+    if chat.engine.turbo:
+        print(f"{GREY}{turbo_mode(chat.engine)}{PLAIN}", file=sys.stderr)
     if args.question:
         try:
             return say(chat, args.picture, " ".join(args.question))

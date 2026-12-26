@@ -730,8 +730,9 @@ def serve(args: Any) -> None:
     """Runs until Ctrl-C."""
     from mlx_lm.utils import load_tokenizer
 
-    from dotori.cli import get_sight, model_folder
+    from dotori.cli import get_sight, model_folder, turbo_mode
     from dotori.engine import Engine
+    from dotori.turbo import turbo
 
     if not ip_address(args.host).is_loopback and not args.api_key:
         sys.exit("Other machines could use this server: set an api_key first, or host 127.0.0.1.")
@@ -748,11 +749,14 @@ def serve(args: Any) -> None:
             fast_gpu=args.fast_gpu == "on",
             kv_bits=int(args.kv_bits),
             draft=args.draft == "on",
+            turbo=turbo(args),
         ),
         load_tokenizer(folder),
         args,
         lambda: get_sight(args, folder),
     )
+    if server.brain.engine.turbo:
+        print(turbo_mode(server.brain.engine), flush=True)
     key = "your API key" if args.api_key else "any API key"
     print(f"Ready: base URL http://{args.host}:{args.port}/v1, {key}. Ctrl-C ends.", flush=True)
     try:

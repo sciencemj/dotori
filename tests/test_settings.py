@@ -233,7 +233,7 @@ def test_the_screen_shows_all_but_the_key(file: Path):
         await go_to(screen, press, "kv_bits")
         shown = {option.id for option in screen.list.options}
         assert set(settings.SETTINGS) <= shown
-        for name in ("Server", "Advanced"):
+        for name in settings.FOLDED:
             assert any(name in row for row in rows(screen))
 
     on_screen(use)

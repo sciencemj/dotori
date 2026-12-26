@@ -38,7 +38,7 @@ class Engine:
 
     def __init__(self, answers: Sequence[str]):
         self.answers, self.spent = iter(answers), Counter[str]()
-        self.pool = SimpleNamespace(where={(0, 1): 0, (0, 2): 1, (3, 9): 2})
+        self.turbo, self.trouble = False, ""
         self.read: list[int] = []  # how many letters each time
         self.closed = threading.Event()
 
@@ -56,6 +56,9 @@ class Engine:
         for word in next(self.answers).split("_")[:most]:
             self.spent["missing"] += 5
             yield word
+
+    def held(self) -> list[tuple[int, int]]:
+        return [(0, 1), (0, 2), (3, 9)]
 
     def close(self) -> None:
         self.closed.set()
@@ -204,6 +207,7 @@ def test_a_script_can_ask_a_question_a_line(
     class Noted(Chat):
         def __init__(self, args: Any, folder: Path):
             super().__init__()
+            self.engine.turbo = True
             chats.append(self)
 
         def ask(self, files: list[str], question: str) -> Iterator[tuple[str, str]]:
@@ -239,7 +243,8 @@ def test_a_script_can_ask_a_question_a_line(
     monkeypatch.setattr(sys.stdin, "isatty", lambda: False)
     cli.main()
     assert asked == [("low", "Hi"), ("off", "Why?"), ("xhigh", "/th?")] and len(chats) == 1
-    out = capsys.readouterr().out
+    out, told = capsys.readouterr()
+    assert told == "turbo mode on\n"
     assert out.count("Thinking: off") == 2 and out.count("Thinking: xhigh") == 1
     assert "must be one of: off, low, high, xhigh" in out
 
@@ -535,5 +540,44 @@ def test_think_changed_in_the_settings_counts_in_the_conversation(
             await pilot.press("down")
         await pilot.press("right", "escape")
         await until(lambda: chat.effort == "high")
+
+    on_screen(lambda: chat, use)
+
+
+def test_the_screen_says_whether_turbo_mode_is_on(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path))
+    chat = Chat("Yes", "Yes")
+    engine = chat.engine
+    engine.turbo = True
+
+    def tune() -> None:  # in the thread of the model
+        engine.turbo = chat.args.turbo == "on"
+
+    monkeypatch.setattr(chat, "tune", tune)
+
+    async def use(screen: Talk, pilot: Any) -> None:
+        screen.args = chat.args
+
+        def notes() -> list[str]:
+            return [str(n.render()) for n in screen.query(".note").results(Static)]
+
+        async def switch() -> None:
+            screen.question.insert("/settings")
+            await pilot.press("enter")
+            await pilot.pause()
+            top: Any = screen.screen
+            while top.here != "turbo":
+                await pilot.press("down")
+            await pilot.press("right", "escape")
+
+        await until(lambda: notes() == ["turbo mode on"])
+        assert "turbo mode on" in say(screen, "#status")
+        await switch()
+        await until(lambda: notes()[-1] == "turbo mode off")
+        await until(lambda: "turbo" not in say(screen, "#status"))
+        await switch()
+        await until(lambda: notes()[-1] == "turbo mode on")
+        engine.trouble = "it failed"
+        await until(lambda: notes()[-1].endswith("stops at every layer: it failed"))
 
     on_screen(lambda: chat, use)

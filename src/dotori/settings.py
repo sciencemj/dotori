@@ -55,7 +55,52 @@ GROUPS = {
             "on",
             "GPU at full speed",
             "keep the GPU at full speed: answers come about a fifth faster and take about twice "
-            "the energy. Rests on battery",
+            "the energy. Rests on battery. Turbo mode does not need it for the words of an answer",
+            ("on", "off"),
+        ),
+        "turbo": Setting(
+            "on",
+            "Turbo mode",
+            "make the words of an answer come faster, in the ways that `Turbo mode in detail` "
+            "lists. An answer may then depend a little on what was said before it",
+            ("on", "off"),
+        ),
+    },
+    "Turbo mode in detail": {
+        "turbo_nonstop": Setting(
+            "on",
+            "GPU never stops",
+            "in turbo mode: give the GPU all 40 layers at once, so that it does not stop at each "
+            "to say which experts it needs. The answers stay the same",
+            ("on", "off"),
+        ),
+        "turbo_nearby": Setting(
+            "on",
+            "Prefer what is here",
+            "in turbo mode: experts that are in memory count a little more when they are chosen, "
+            "so that fewer come from the SSD. An answer then depends a little on what was said "
+            "before it",
+            ("on", "off"),
+        ),
+        "turbo_short": Setting(
+            "on",
+            "Short list of guesses",
+            "in turbo mode: guess the next words only among the most common ones and all Korean "
+            "ones. The answers stay the same",
+            ("on", "off"),
+        ),
+        "turbo_experts": Setting(
+            "8",
+            "Experts for a word",
+            "in turbo mode: how many experts of a layer work on a word of an answer. Fewer are "
+            "faster, but the model was trained with 8. Questions are always read with 8",
+            ("8", "6", "5"),
+        ),
+        "turbo_trims": Setting(
+            "on",
+            "Small savings",
+            "in turbo mode: start the GPU sooner, and guess the experts of the next layer with "
+            "smaller numbers. The answers stay the same",
             ("on", "off"),
         ),
     },
@@ -116,6 +161,7 @@ GROUPS = {
         ),
     },
 }
+FOLDED = "Turbo mode in detail", "Server", "Advanced"  # on the screen, until they are opened
 SETTINGS = {name: s for group in GROUPS.values() for name, s in group.items()}
 # of 0.2.0; who still has it is told so, and all goes on
 OLD = "max_prompt is no longer a setting and is ignored; context is the longest conversation"

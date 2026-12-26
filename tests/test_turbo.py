@@ -9,6 +9,7 @@ import threading
 from collections.abc import Callable
 from functools import partial
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -21,7 +22,7 @@ from test_draft import oracle, plainly, random  # noqa: E402
 from test_engine import EXPERTS, LAYERS, engine  # noqa: E402, F401
 
 from dotori import draft as drafting  # noqa: E402
-from dotori import model  # noqa: E402
+from dotori import model, settings  # noqa: E402
 from dotori import turbo as turbo_mode  # noqa: E402
 from dotori.engine import Engine, Table  # noqa: E402
 from dotori.turbo import Turbo, short_list  # noqa: E402
@@ -239,3 +240,15 @@ def test_a_mac_that_fails_the_test_at_the_start_does_without(
     guessing.tune(SAME)
     assert not guessing.nonstop and "test" in guessing.trouble
     assert len(answer(guessing, random(30))[0]) == 40
+
+
+def test_the_settings_switch_all_of_it_and_each_part():
+    def of(**changed: str) -> Turbo | None:
+        values = {name: s.default for name, s in settings.SETTINGS.items()} | changed
+        return turbo_mode.turbo(SimpleNamespace(**values))
+
+    assert of() == Turbo(nonstop=True, nearby=True, short=True, experts=8, trims=True)
+    assert of(turbo="off", turbo_experts="5") is None
+    assert of(turbo_nonstop="off", turbo_experts="6") == Turbo(nonstop=False, experts=6)
+    assert of(turbo_nearby="off", turbo_trims="off") == Turbo(nearby=False, trims=False)
+    assert of(turbo_short="off") == Turbo(short=False)
