@@ -69,7 +69,7 @@ GROUPS = {
             "on",
             "Turbo mode",
             "make the words of an answer come faster, in the ways that `Turbo mode in detail` "
-            "lists. An answer may then depend a little on what was said before it",
+            "lists. An answer may then be a little different",
             ("on", "off"),
         ),
     },
@@ -82,11 +82,11 @@ GROUPS = {
             ("on", "off"),
         ),
         "turbo_nearby": Setting(
-            "on",
+            "off",
             "Prefer what is here",
             "in turbo mode: experts that are in memory count a little more when they are chosen, "
             "so that fewer come from the SSD. An answer then depends a little on what was said "
-            "before it",
+            "before it, and wrong words slip in more often",
             ("on", "off"),
         ),
         "turbo_short": Setting(

@@ -152,13 +152,14 @@ The numbers in the picture are those of the table:
 | | setting | default | what it does | the answers |
 |---|---|---|---|---|
 | 1 | `turbo_nonstop` | on | the GPU gets all 40 layers at once and does not stop at each | the same |
-| 2 | `turbo_nearby` | on | experts in memory count a little more when a layer chooses, so fewer come from the SSD | a little different |
+| 2 | `turbo_nearby` | off | experts in memory count a little more when a layer chooses, so fewer come from the SSD | a little different |
 | 3 | `turbo_short` | on | guesses at the next words come from the 40,960 most common words and all Korean ones | the same |
 | 4 | `turbo_trims` | on | the GPU starts sooner, and the next layer's experts are guessed with smaller numbers | the same |
 | 5 | `turbo_experts` | 5 | how many experts of a layer work on a word: 5, 6 or 8. The model was trained with 8, and without the [matrices](#calibrated-matrices) all 8 work | different below 8 |
 
 "The same" is apart from rounding. With `turbo_nearby` an answer also depends a little on what was said before it, because that
-decides which experts are in memory. With `--turbo-nearby off` it does not.
+decides which experts are in memory. It is off because words that the model finds very unlikely then slipped into Korean
+answers about twice as often.
 
 ### Calibrated matrices
 
