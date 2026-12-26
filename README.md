@@ -39,8 +39,9 @@ dotori setup                      # the first questions again, step by step
 `dotori` alone opens a conversation on a screen of its own. Enter sends, Ctrl-J starts a new line, Esc stops an answer, ↑
 brings back the last question and `/exit` or Ctrl-D ends; the conversation then stays in the terminal. The thoughts of the
 model fold away once it answers. The line at the bottom is what the engine does right now: a column for each of the 40 layers,
-as high as it has experts in memory, and bright where one was just fetched from the SSD. Given a question, or in a pipe,
-dotori only prints text.
+as high as it has experts in memory, and bright where one was just fetched from the SSD. The two numbers beside it are the
+experts in memory (`acorns`) and how many each token of the answer needed from the SSD on average (`dug up a word`). While
+it answers, the speed stands below the text. Given a question, or in a pipe, dotori only prints text.
 
 `/clear` starts a new conversation, and `/continue` lists the last 20 to go on with one, also after dotori was closed.
 Conversations are kept on your Mac in `~/.local/state/dotori/conversations`, one file each that only you can read. dotori does

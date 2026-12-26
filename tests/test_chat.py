@@ -635,6 +635,8 @@ def test_an_answer_can_be_stopped_and_the_next_question_waits(key: str):
         screen.question.insert("Go")
         await pilot.press("enter")
         await until(lambda: chat.count > 5)
+        await until(lambda: "Digging" in say(screen, ".quiet"))
+        await until(lambda: "tokens/s" in say(screen, ".quiet"))
         screen.question.insert("next")
         await pilot.press("enter")  # not now: it stays there
         assert screen.question.text == "next" and len(screen.record) == 1

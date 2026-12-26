@@ -1088,14 +1088,17 @@ class Talk(Burrow[None]):
             text.append(f" · {c.dug:.0f} dug up a word", SOFT)
         self.tell("#ground", text)
 
-        if self.busy and not self.kind:
+        if self.busy and not self.query(Choice):  # there it waits for the user
             what = "Digging"
             if c and c.unread:
                 what = f"Reading, {c.unread:,} tokens to go"
             elif not c:
                 what = "Opening the model"
             roll = self.ticks // 4 % 4
-            self.wait.update(Text.assemble(f"{what} {'· ' * roll}", SMALL, " ·" * (3 - roll)))
+            text = Text.assemble(f"{what} {'· ' * roll}", SMALL, " ·" * (3 - roll))
+            if self.kind and c.speed:  # before, it is that of the last answer
+                text.append(f"  {c.speed:.1f} tokens/s")
+            self.wait.update(text)
 
     async def action_stop(self) -> None:
         if not self.busy:
