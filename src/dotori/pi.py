@@ -12,7 +12,7 @@ from importlib.util import find_spec
 from pathlib import Path
 from typing import Any
 
-from dotori import history
+from dotori import history, settings
 from dotori.server import MODEL, opened
 
 EXTENSION = Path(__file__).with_name("pi.js")
@@ -33,14 +33,18 @@ def host(args: Any) -> str:
     return "127.0.0.1" if args.host == "0.0.0.0" else args.host
 
 
-def there(args: Any) -> bool:
-    """Whether a dotori answers there already."""
+def there(args: Any) -> int:
+    """The longest conversation of the dotori that answers there already; 0: there is none."""
     server = HTTPConnection(host(args), args.port, timeout=2)
     try:
         server.request("GET", "/v1/models", headers={"Authorization": f"Bearer {args.api_key}"})
-        return json.load(server.getresponse())["data"][0]["owned_by"] == "dotori"
+        model = json.load(server.getresponse())["data"][0]
+        if model["owned_by"] != "dotori":
+            return 0
+        # 0.5.0 and older do not say it
+        return int(model.get("context_length", settings.SETTINGS["context"].default))
     except (OSError, HTTPException, ValueError, LookupError, TypeError):
-        return False
+        return 0
     finally:
         server.close()
 
@@ -84,6 +88,7 @@ def run(args: Any) -> int:
     the model from an extension, for this run only."""
     if running := there(args):
         print(f"Using the dotori that runs at {host(args)}:{args.port}, with its settings.")
+        args.context = running
     with nullcontext() if running else serving(args):
         # Before what the user gave, which counts where both say something.
         flags = ["--extension", str(EXTENSION), "--model", f"dotori/{MODEL}"]

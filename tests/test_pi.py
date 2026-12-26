@@ -64,6 +64,14 @@ def test_what_is_for_pi_and_what_for_dotori():
     assert arguments(["--", "pi"]).command == "chat"
 
 
+def test_conversations_with_pi_may_be_longer(monkeypatch: pytest.MonkeyPatch):
+    assert arguments(["pi"]).context == 128_000 and arguments([]).context == 64_000
+    assert arguments(["--context", "64000", "pi"]).context == 64_000
+    values, _ = settings.load()
+    monkeypatch.setattr(settings, "load", lambda: (values | {"context": 32_000}, []))
+    assert arguments(["pi"]).context == 32_000
+
+
 def test_the_server_runs_as_long_as_pi(
     fake: Path, monkeypatch: pytest.MonkeyPatch, capfd: pytest.CaptureFixture[str]
 ):
@@ -98,11 +106,13 @@ def test_the_server_runs_as_long_as_pi(
 def test_a_server_that_runs_already_is_used_and_left_alone(
     fake: Path, capsys: pytest.CaptureFixture[str]
 ):
-    server = start(Tokenizer(), Engine, api_key="k")
+    server = start(Tokenizer(), Engine, api_key="k", context=5000)
     try:
-        args = of(port=server.server_port, api_key="k", host="0.0.0.0")
-        assert pi.there(args) and not pi.there(of(port=server.server_port, api_key="other"))
-        assert pi.run(args) == 3 and json.loads(fake.read_text())[2] == "chat.completion"
+        args = of(port=server.server_port, api_key="k", host="0.0.0.0", context=128_000)
+        assert pi.there(args) == 5000 and not pi.there(of(port=server.server_port, api_key="other"))
+        assert pi.run(args) == 3
+        _, provider, kind = json.loads(fake.read_text())
+        assert kind == "chat.completion" and provider["models"][0]["contextWindow"] == 5000
         assert "Using the dotori that runs" in capsys.readouterr().out and pi.there(args)
     finally:
         end(server)

@@ -26,6 +26,7 @@ DRAFT = "mtp.safetensors"  # the part that guesses words
 MATRICES = "matrices.safetensors", "matrices"
 # what follows /picture: a file, as a terminal writes it when one is dropped there, and a question
 PICTURE = re.compile(r"""('[^']+'|"[^"]+"|(?:\\.|[^\s\\])+)\s*(.*)""", re.DOTALL)
+PI_CONTEXT = 128_000  # an agent reads many files: `context` with pi where the user has set none
 GREY, PLAIN = ("\033[90m", "\033[0m") if sys.stdout.isatty() else ("", "")
 
 
@@ -376,6 +377,9 @@ def say(chat: Chat, files: list[str], question: str) -> None:
 def arguments(given: list[str] | None = None) -> Any:
     """The settings, from the flags first and then from the file, and what to do with them."""
     values, wrong = settings.load()
+    own, rest = for_pi(sys.argv[1:] if given is None else given)
+    if rest is not None and values["context"] == settings.SETTINGS["context"].default:
+        values["context"] = PI_CONTEXT
     parser = argparse.ArgumentParser(
         prog="dotori",
         description="Qwen4-35B-A3B on a Mac in about 7.2 GB of memory.",
@@ -414,7 +418,6 @@ def arguments(given: list[str] | None = None) -> Any:
                 help=setting.about,
             )
     parser.add_argument("--max-prompt", help=argparse.SUPPRESS)  # see settings.OLD
-    own, rest = for_pi(sys.argv[1:] if given is None else given)
     args: Any = parser.parse_args(own)
     word = args.question[0] if len(args.question) == 1 else ""
     args.command = word if word in ("serve", "settings", "setup") else "chat"

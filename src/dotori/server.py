@@ -634,6 +634,7 @@ class Handler(BaseHTTPRequestHandler):
             "object": "model",
             "created": self.server.created,
             "owned_by": "dotori",
+            "context_length": self.server.brain.args.context,
         }
         self.reply({"object": "list", "data": [model]})
 

@@ -125,12 +125,13 @@ dotori pi
 dotori --turbo on pi --continue   # `pi` 앞은 dotori의 옵션, 뒤는 pi에 넘길 옵션과 질문
 ```
 
-모델은 pi를 쓰는 동안만 켜져 있습니다. `dotori serve`가 이미 켜져 있으면 그 서버를 쓰고, pi를 끝내도 끄지 않습니다. 대화 길이와
-생각 정도는 dotori의 [설정](#설정)을 따르고, 생각 정도는 pi의 `/thinking`으로 바꿀 수 있습니다. `/turbo on`과 `/turbo off`는
+모델은 pi를 쓰는 동안만 켜져 있습니다. `dotori serve`가 이미 켜져 있으면 그 서버를 쓰고, pi를 끝내도 끄지 않습니다. 대화는
+128,000토큰까지 이어지고 메모리는 최대 10.4GB를 씁니다. [설정](#설정)에서 `context`를 바꿨거나 `dotori --context 64000 pi`처럼 적으면
+그 값을 따릅니다. 생각 정도도 설정을 따르며, pi의 `/thinking`으로 바꿀 수 있습니다. `/turbo on`과 `/turbo off`는
 다음 답부터 [터보 모드](#터보-모드)를 켜고 끄며, `/turbo`는 지금 상태를 보여 줍니다. 켜져 있으면 화면 아래에 표시됩니다. pi의 설정 파일은 고치지 않습니다.
 그래서 `pi`만 실행하면 이 모델이 없습니다. 지난 대화는 `dotori pi --session ...`이나 `dotori pi --continue`로 이어 가세요. 서버가
-남기는 말은 `~/.local/state/dotori/pi.log`에 있습니다. 사진을 쓰려면 `dotori[pictures]`로 설치하세요. pi는 남은 자리가 16,000토큰보다
-적어지면 대화를 요약하므로 `context`는 32,000 이상으로 두세요.
+남기는 말은 `~/.local/state/dotori/pi.log`에 있습니다. 사진을 쓰려면 `dotori[pictures]`로 설치하세요. pi는 남은 자리가 16,000토큰(pi 설정의
+`compaction.reserveTokens`)보다 적어지면 대화를 요약하므로 `context`는 그보다 넉넉하게 두세요.
 
 pi의 모델 목록에 늘 넣어 두고 싶으면 `dotori serve`를 직접 켜고 `~/.pi/agent/models.json`에 아래 내용을 넣은 뒤 `/model`로 고르세요. 이때는 `/turbo`가 없습니다.
 `contextWindow`에는 dotori의 `context`를 적습니다. `api_key`를 정했다면 `apiKey`에 적습니다.

@@ -165,12 +165,13 @@ dotori pi
 dotori --turbo on pi --continue   # before `pi`: flags of dotori; behind it: options and questions for pi
 ```
 
-The model is there as long as pi runs. If a `dotori serve` runs already, pi uses that one and leaves it running. How long a
-conversation may get and how long the model thinks come from the [settings](#settings) of dotori; `/thinking` in pi changes the
-latter. `/turbo on` and `/turbo off` switch [turbo mode](#turbo-mode) from the next answer on, and `/turbo` shows it; while
+The model is there as long as pi runs. If a `dotori serve` runs already, pi uses that one and leaves it running. A
+conversation may get 128,000 tokens long here, which takes up to 10.4 GB of memory; another `context` in the
+[settings](#settings), or `dotori --context 64000 pi`, goes before that. How long the model thinks comes from the settings
+too, and `/thinking` in pi changes it. `/turbo on` and `/turbo off` switch [turbo mode](#turbo-mode) from the next answer on, and `/turbo` shows it; while
 it is on, the bottom of the screen says so. The files of pi stay as they are, so pi by itself does not know this model: go on with an earlier session by
 `dotori pi --session ...` or `dotori pi --continue`. What the server has to say is in `~/.local/state/dotori/pi.log`. Pictures
-need `dotori[pictures]`. pi sums up a conversation when less than 16,000 tokens are left, so keep `context` at 32,000 or more.
+need `dotori[pictures]`. pi sums up a conversation when less than 16,000 tokens are left (`compaction.reserveTokens` in its own settings), so keep `context` well above that.
 
 To have the model in pi's own list instead, start `dotori serve` yourself and add this to `~/.pi/agent/models.json`. Then
 choose it with `/model`. There is no `/turbo` then. `contextWindow` is the `context` of dotori, and `apiKey` its `api_key` if you set one:
