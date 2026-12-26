@@ -1,6 +1,6 @@
 [project]
 name = "dotori"
-version = "0.5.0"
+version = "0.5.1"
 description = "Disk-Offloaded Transformer, On-demand Routed Inference: Qwen4-35B-A3B on an Apple Silicon Mac in about 7.2 GB of memory, with its experts on the SSD"
 readme = "README.md"
 license = "MIT"
