@@ -1,0 +1,96 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 840 410" width="840" height="410" xml:lang="en" font-family="system-ui,-apple-system,'Segoe UI','Apple SD Gothic Neo','Malgun Gothic','Noto Sans CJK KR','Noto Sans KR',sans-serif">
+<path fill="#241c17" d="M8 0H832V4H836V8H840V402H836V406H832V410H8V406H4V402H0V8H4V4H8z"/>
+<text x="32" y="42" fill="#fbf1e3" font-size="19" font-weight="600">One word, without and with turbo mode</text>
+<text x="32" y="80" fill="#fbf1e3" font-size="15" font-weight="600">without turbo mode</text>
+<text x="32" y="104" fill="#c9b8a6" font-size="14">layer 1</text>
+<path fill="#a5917f" d="M32 112h60v44h-60z"/>
+<text x="62" y="139" fill="#241c17" font-size="14" text-anchor="middle">choose</text>
+<text x="122" y="139" fill="#c9b8a6" font-size="14" text-anchor="middle">stop</text>
+<path fill="#cf8233" d="M152 112h82v44h-82z"/>
+<text x="193" y="130" fill="#241c17" font-size="14" text-anchor="middle">8</text><text x="193" y="148" fill="#241c17" font-size="14" text-anchor="middle">experts</text>
+<path fill="#6b5443" d="M153 164h9v9h-9z"/>
+<path fill="#6b5443" d="M163 164h9v9h-9z"/>
+<path fill="#cf8233" d="M173 164h9v9h-9z"/>
+<path fill="#cf8233" d="M183 164h9v9h-9z"/>
+<path fill="#cf8233" d="M193 164h9v9h-9z"/>
+<path fill="#cf8233" d="M203 164h9v9h-9z"/>
+<path fill="#cf8233" d="M213 164h9v9h-9z"/>
+<path fill="#cf8233" d="M223 164h9v9h-9z"/>
+<text x="236" y="104" fill="#c9b8a6" font-size="14">layer 2</text>
+<path fill="#a5917f" d="M236 112h60v44h-60z"/>
+<text x="266" y="139" fill="#241c17" font-size="14" text-anchor="middle">choose</text>
+<text x="326" y="139" fill="#c9b8a6" font-size="14" text-anchor="middle">stop</text>
+<path fill="#cf8233" d="M356 112h82v44h-82z"/>
+<text x="397" y="130" fill="#241c17" font-size="14" text-anchor="middle">8</text><text x="397" y="148" fill="#241c17" font-size="14" text-anchor="middle">experts</text>
+<path fill="#6b5443" d="M357 164h9v9h-9z"/>
+<path fill="#cf8233" d="M367 164h9v9h-9z"/>
+<path fill="#cf8233" d="M377 164h9v9h-9z"/>
+<path fill="#cf8233" d="M387 164h9v9h-9z"/>
+<path fill="#cf8233" d="M397 164h9v9h-9z"/>
+<path fill="#cf8233" d="M407 164h9v9h-9z"/>
+<path fill="#cf8233" d="M417 164h9v9h-9z"/>
+<path fill="#cf8233" d="M427 164h9v9h-9z"/>
+<text x="457" y="139" fill="#c9b8a6" font-size="14" text-anchor="middle">…</text>
+<text x="476" y="104" fill="#c9b8a6" font-size="14">layer 40</text>
+<path fill="#a5917f" d="M476 112h60v44h-60z"/>
+<text x="506" y="139" fill="#241c17" font-size="14" text-anchor="middle">choose</text>
+<text x="566" y="139" fill="#c9b8a6" font-size="14" text-anchor="middle">stop</text>
+<path fill="#cf8233" d="M596 112h82v44h-82z"/>
+<text x="637" y="130" fill="#241c17" font-size="14" text-anchor="middle">8</text><text x="637" y="148" fill="#241c17" font-size="14" text-anchor="middle">experts</text>
+<path fill="#6b5443" d="M597 164h9v9h-9z"/>
+<path fill="#cf8233" d="M607 164h9v9h-9z"/>
+<path fill="#cf8233" d="M617 164h9v9h-9z"/>
+<path fill="#cf8233" d="M627 164h9v9h-9z"/>
+<path fill="#cf8233" d="M637 164h9v9h-9z"/>
+<path fill="#cf8233" d="M647 164h9v9h-9z"/>
+<path fill="#cf8233" d="M657 164h9v9h-9z"/>
+<path fill="#cf8233" d="M667 164h9v9h-9z"/>
+<path fill="#4f93d8" d="M680 112h108v44h-108z"/>
+<text x="734" y="130" fill="#241c17" font-size="14" text-anchor="middle">guess</text><text x="734" y="148" fill="#241c17" font-size="14" text-anchor="middle">next words</text>
+<text x="32" y="226" fill="#fbf1e3" font-size="15" font-weight="600">with turbo mode</text>
+<text x="32" y="250" fill="#c9b8a6" font-size="14">layer 1</text>
+<path fill="#a5917f" d="M32 258h60v44h-60z"/>
+<text x="62" y="285" fill="#241c17" font-size="14" text-anchor="middle">choose</text>
+<path fill="#cf8233" d="M94 258h52v44h-52z"/>
+<text x="120" y="276" fill="#241c17" font-size="14" text-anchor="middle">5</text><text x="120" y="294" fill="#241c17" font-size="14" text-anchor="middle">experts</text>
+<path fill="#cf8233" d="M95 310h9v9h-9z"/>
+<path fill="#cf8233" d="M105 310h9v9h-9z"/>
+<path fill="#cf8233" d="M115 310h9v9h-9z"/>
+<path fill="#cf8233" d="M125 310h9v9h-9z"/>
+<path fill="#cf8233" d="M135 310h9v9h-9z"/>
+<text x="148" y="250" fill="#c9b8a6" font-size="14">layer 2</text>
+<path fill="#a5917f" d="M148 258h60v44h-60z"/>
+<text x="178" y="285" fill="#241c17" font-size="14" text-anchor="middle">choose</text>
+<path fill="#cf8233" d="M230 258h52v44h-52z"/>
+<text x="256" y="276" fill="#241c17" font-size="14" text-anchor="middle">5</text><text x="256" y="294" fill="#241c17" font-size="14" text-anchor="middle">experts</text>
+<path fill="#6b5443" d="M231 310h9v9h-9z"/>
+<path fill="#cf8233" d="M241 310h9v9h-9z"/>
+<path fill="#cf8233" d="M251 310h9v9h-9z"/>
+<path fill="#cf8233" d="M261 310h9v9h-9z"/>
+<path fill="#cf8233" d="M271 310h9v9h-9z"/>
+<text x="301" y="285" fill="#c9b8a6" font-size="14" text-anchor="middle">…</text>
+<text x="320" y="250" fill="#c9b8a6" font-size="14">layer 40</text>
+<path fill="#a5917f" d="M320 258h60v44h-60z"/>
+<text x="350" y="285" fill="#241c17" font-size="14" text-anchor="middle">choose</text>
+<path fill="#cf8233" d="M382 258h52v44h-52z"/>
+<text x="408" y="276" fill="#241c17" font-size="14" text-anchor="middle">5</text><text x="408" y="294" fill="#241c17" font-size="14" text-anchor="middle">experts</text>
+<path fill="#cf8233" d="M383 310h9v9h-9z"/>
+<path fill="#cf8233" d="M393 310h9v9h-9z"/>
+<path fill="#cf8233" d="M403 310h9v9h-9z"/>
+<path fill="#cf8233" d="M413 310h9v9h-9z"/>
+<path fill="#cf8233" d="M423 310h9v9h-9z"/>
+<path fill="#4f93d8" d="M436 258h52v44h-52z"/>
+<text x="462" y="285" fill="#241c17" font-size="14" text-anchor="middle">guess</text>
+<path fill="#fbf1e3" d="M180 212h18v18h-18z"/><text x="189" y="226" fill="#241c17" font-size="14" text-anchor="middle">1</text>
+<text x="206" y="226" fill="#c9b8a6" font-size="14">all 40 layers handed over at once, no stops</text>
+<path fill="#fbf1e3" d="M72 306h18v18h-18z"/><text x="81" y="320" fill="#241c17" font-size="14" text-anchor="middle">2</text>
+<path fill="#fbf1e3" d="M436 240h18v18h-18z"/><text x="445" y="254" fill="#241c17" font-size="14" text-anchor="middle">3</text>
+<path fill="#fbf1e3" d="M94 240h18v18h-18z"/><text x="103" y="254" fill="#241c17" font-size="14" text-anchor="middle">5</text>
+<text x="286" y="319" fill="#c9b8a6" font-size="14">a short wait</text>
+<text x="510" y="276" fill="#fbf1e3" font-size="15" font-weight="600">1.6 to 2.1 times the words a second</text>
+<text x="510" y="296" fill="#c9b8a6" font-size="14">while it writes, measured on an M5</text>
+<path fill="#43362e" d="M32 336h776v1h-776z"/>
+<path fill="#cf8233" d="M32 351h12v12h-12z"/><text x="52" y="362" fill="#c9b8a6" font-size="14">expert that was in memory</text>
+<path fill="#6b5443" d="M262 351h12v12h-12z"/><text x="282" y="362" fill="#c9b8a6" font-size="14">expert read from the SSD</text>
+<text x="32" y="388" fill="#c9b8a6" font-size="14">Time runs from left to right. An example, not to scale. 4 is not drawn</text>
+</svg>

@@ -136,15 +136,19 @@ With `draft` off it is 0.5 GB less, and `pool_gb` counts one to one.
 ### Turbo mode
 
 It makes the words of an answer come faster, and is on unless you set `turbo` to `off`; dotori says `turbo mode on` when it
-starts. Prompts are read as without it. Under "Turbo mode in detail" each part has a switch of its own:
+starts. Prompts are read as without it. Under "Turbo mode in detail" each part has a switch of its own.
 
-| setting | default | what it does | the answers |
-|---|---|---|---|
-| `turbo_nonstop` | on | the GPU gets all 40 layers at once and does not stop at each | the same |
-| `turbo_nearby` | on | experts in memory count a little more when a layer chooses, so fewer come from the SSD | a little different |
-| `turbo_short` | on | guesses at the next words come from the 40,960 most common words and all Korean ones | the same |
-| `turbo_trims` | on | the GPU starts sooner, and the next layer's experts are guessed with smaller numbers | the same |
-| `turbo_experts` | 5 | how many experts of a layer work on a word: 5, 6 or 8. The model was trained with 8 | different below 8 |
+![Two time lines of the GPU while it makes one word. Without turbo mode it stops in every layer between choosing the experts and running 8 of them, and some come from the SSD. With turbo mode it does not stop, runs 5 experts, nearly all of them from memory, and guesses the next words faster. That gives 1.6 to 2.1 times the words a second.](https://raw.githubusercontent.com/sciencemj/dotori/main/assets/turbo.en.svg)
+
+The numbers in the picture are those of the table:
+
+| | setting | default | what it does | the answers |
+|---|---|---|---|---|
+| 1 | `turbo_nonstop` | on | the GPU gets all 40 layers at once and does not stop at each | the same |
+| 2 | `turbo_nearby` | on | experts in memory count a little more when a layer chooses, so fewer come from the SSD | a little different |
+| 3 | `turbo_short` | on | guesses at the next words come from the 40,960 most common words and all Korean ones | the same |
+| 4 | `turbo_trims` | on | the GPU starts sooner, and the next layer's experts are guessed with smaller numbers | the same |
+| 5 | `turbo_experts` | 5 | how many experts of a layer work on a word: 5, 6 or 8. The model was trained with 8 | different below 8 |
 
 "The same" is apart from rounding. With `turbo_nearby` an answer also depends a little on what was said before it, because that
 decides which experts are in memory. With `--turbo-nearby off` it does not.

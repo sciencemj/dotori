@@ -95,6 +95,10 @@ def key(x: float, y: float, fill: str, words: str) -> str:
     return box(x, y - 11, 12, 12, fill) + text(x + 20, y, words, SOFT, 14)
 
 
+def step(x: float, y: float, n: int) -> str:
+    return box(x, y, 18, 18, INK) + middle(x + 9, y + 9, [str(n)])
+
+
 def memory(ko: bool) -> None:
     one = 25
     parts = [
@@ -176,9 +180,6 @@ def layer(ko: bool) -> None:
             [box(x + 14 * i, 180, 12, 12, FREE if i < gone else fill) for i in range(8)]
         ) + text(x + 14 * gone + 4, 213, words, SOFT, 14)
 
-    def step(x: float, y: float, n: int) -> str:
-        return box(x, y, 18, 18, INK) + middle(x + 9, y + 9, [str(n)])
-
     lanes = [(106, "GPU"), (186, "풀" if ko else "pool"), (292, "SSD")]
     parts = [
         *(text(32, y + 5, name, more=' font-weight="600"') for y, name in lanes),
@@ -245,6 +246,69 @@ def situations(ko: bool) -> None:
     card("situations", "ko" if ko else "en", 270, title, parts)
 
 
+def turbo(ko: bool) -> None:
+    """One word: the numbers are those of the table in the READMEs."""
+    choose, skipped = 62, 36
+
+    def line(y: float, stop: int, run: int, gone: tuple[int, ...], guess: int) -> list[str]:
+        """The GPU's work from left to right, and below it the experts of each layer."""
+        x, parts = 32, list[str]()
+        for name, missing in zip((1, 2, 40), gone, strict=True):
+            if name == 40:
+                parts.append(middle(x + skipped / 2 - 1, y + 22, ["…"], SOFT))
+                x += skipped
+            parts += [
+                text(x, y - 8, f"{name}층" if ko else f"layer {name}", SOFT, 14),
+                box(x, y, choose - 2, 44, REST),
+                middle(x + choose / 2 - 1, y + 22, ["고르기" if ko else "choose"]),
+            ]
+            x += choose
+            if stop:
+                parts.append(middle(x + stop / 2 - 1, y + 22, ["멈춤" if ko else "stop"], SOFT))
+            elif missing:
+                x += 20  # the GPU waits for the SSD
+            x += stop
+            wide = 10 * run + 4
+            words = ["전문가", f"{run}개"] if ko else [str(run), "experts"]
+            parts += [box(x, y, wide - 2, 44, ACORN), middle(x + wide / 2 - 1, y + 22, words)]
+            parts += [
+                box(x + 1 + 10 * i, y + 52, 9, 9, IDLE if i < missing else ACORN)
+                for i in range(run)
+            ]
+            x += wide
+        words = ["다음 단어", "찍기"] if ko else ["guess", "next words"]
+        if not stop:
+            words = ["찍기"] if ko else ["guess"]
+        return [*parts, box(x, y, guess - 2, 44, NEXT), middle(x + guess / 2 - 1, y + 22, words)]
+
+    slow, fast = 112, 258
+    parts = [
+        text(32, 80, "터보 모드 끔" if ko else "without turbo mode", more=' font-weight="600"'),
+        *line(slow, 58, 8, (2, 1, 1), 110),
+        text(32, 226, "터보 모드 켬" if ko else "with turbo mode", more=' font-weight="600"'),
+        *line(fast, 0, 5, (0, 1, 0), 54),
+        step(130 if ko else 180, 212, 1),
+        text(156 if ko else 206, 226, "40개 층을 한꺼번에 맡겨 멈추지 않음" if ko
+             else "all 40 layers handed over at once, no stops", SOFT, 14),
+        step(72, 306, 2),
+        step(436, 240, 3),
+        step(94, 240, 5),
+        text(286, 319, "잠깐 기다림" if ko else "a short wait", SOFT, 14),
+        text(510, 276, "초당 단어 수 1.6~2.1배" if ko else "1.6 to 2.1 times the words a second",
+             more=' font-weight="600"'),
+        text(510, 296, "답을 쓰는 동안, M5에서 잰 값" if ko
+             else "while it writes, measured on an M5", SOFT, 14),
+        box(32, 336, 776, 1, FREE),
+        key(32, 362, ACORN, "메모리에 있던 전문가" if ko else "expert that was in memory"),
+        key(262, 362, IDLE, "SSD에서 읽은 전문가" if ko else "expert read from the SSD"),
+        text(32, 388, "시간은 왼쪽에서 오른쪽으로. 실제 비율이 아닌 예시. 4번은 그리지 않음" if ko
+             else "Time runs from left to right. An example, not to scale. 4 is not drawn",
+             SOFT, 14),
+    ]  # fmt: skip
+    title = "단어 하나를 만드는 동안" if ko else "One word, without and with turbo mode"
+    card("turbo", "ko" if ko else "en", 410, title, parts)
+
+
 if __name__ == "__main__":
     acorn()
     for ko in (False, True):
@@ -252,3 +316,4 @@ if __name__ == "__main__":
         layer(ko)
         experts(ko)
         situations(ko)
+        turbo(ko)
