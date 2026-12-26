@@ -155,8 +155,21 @@ take the place of those in the model folder. There is no such file to download y
 
 ## How fast
 
-Measured on one Mac: M5, 16 GB, on power. Other chips and slower SSDs were not tried yet. All of it is without
-[turbo mode](#turbo-mode), of which there are no numbers here yet.
+Measured on one Mac: M5, 16 GB, on power. Other chips and slower SSDs were not tried yet.
+
+With [turbo mode](#turbo-mode), the default, against without it; both took turns, answers of 200 tokens:
+
+| tokens/s | `--turbo off` | turbo mode | |
+|---|---|---|---|
+| chat | 31.9 | 48.9 | +53% |
+| code | 33.4 | 55.2 | +65% |
+| tool calls | 32.0 | 51.1 | +60% |
+
+After a text of 20,000 tokens it was 38 instead of 22 to 27. The most memory is about the same, 7.3 GB. A word takes 0.27 J instead of 0.32 on
+power; on battery, where the [steady clock](#how-it-works) rests, 0.18 without turbo mode. Whether the screen of the Mac stays as
+smooth was not measured.
+
+All that follows is older and without turbo mode.
 
 dotori guesses up to three words ahead and checks them all at once ([how](#how-it-works)). How much faster that is
 depends on how easy the text is to guess. Both ways took turns, with other programs open:
