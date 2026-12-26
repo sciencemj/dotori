@@ -498,6 +498,9 @@ class Engine:
             try:
                 self.nonstop = Nonstop(self.pool)
                 m.asking = self.nonstop.kernels
+                # What many layers work with is there at once, 0.25 GB: keep less of it afterwards.
+                # That makes nothing slower.
+                mx.set_cache_limit(int(32e6))
                 if not self.same_without_stops():
                     self.stop_nonstop("it failed its test on this Mac")
             except OSError as error:
@@ -509,6 +512,7 @@ class Engine:
             self.nonstop.give()
             self.nonstop.close()
             self.nonstop = None
+            mx.set_cache_limit(int(256e6))
 
     def same_without_stops(self) -> bool:
         """Whether the model says the same to the last bit with and without `nonstop`. Few of the
