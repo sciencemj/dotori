@@ -329,7 +329,7 @@ class SettingsApp(Burrow[None]):
 LOOKS = 15  # a second, at what the model has done
 SPARING = 3.0  # GB for experts: 1.5 GB less in all, answers were 12 to 16% slower than with 4.5
 STEPS = {
-    "The model": "The model takes 32 GB. Most of that are its 10,240 experts, the acorns: they "
+    "The model": "The model takes 34 GB. Most of that are its 10,240 experts, the acorns: they "
     "stay buried on the SSD, and only those that are needed are dug up.",
     "Memory": "The experts used last stay in memory, the store. The larger it is, the less has to "
     "be dug up again. In brackets: what all of dotori takes.",
@@ -419,8 +419,8 @@ class Setup(Burrow[str]):
             get = f"Download it, once ({free:.0f} GB are free on this disk)"
             if downloaded():
                 get = "Use the one that was downloaded before"
-            elif free < 33:
-                get = f"Download it: needs 33 GB, but only {free:.0f} GB are free on this disk"
+            elif free < 35:
+                get = f"Download it: needs 35 GB, but only {free:.0f} GB are free on this disk"
             keep = {f"Use {v['model']}": {"model": v["model"]}} if v["model"] else {}
             way: dict[str, Any] | str = "full" if get.startswith("Download it:") else {"model": ""}
             return {**keep, get: way, "It is on this Mac: name the folder": "type"}

@@ -114,7 +114,7 @@ def test_a_full_disk_is_told_before_the_download(file: Path, monkeypatch: pytest
     monkeypatch.setattr(screens, "free_gb", lambda: 20.0)
 
     async def use(screen: Setup, press: Any) -> None:
-        assert "needs 33 GB, but only 20 GB" in rows(screen)[0]
+        assert "needs 35 GB, but only 20 GB" in rows(screen)[0]
         await press("enter")
         assert "Make room" in say(screen, "#note") and "The model" in say(screen, "#title")
         monkeypatch.setattr(screens, "downloaded", lambda: True)

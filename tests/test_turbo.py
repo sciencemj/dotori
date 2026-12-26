@@ -253,8 +253,8 @@ def test_the_settings_switch_all_of_it_and_each_part():
         values = {name: s.default for name, s in settings.SETTINGS.items()} | changed
         return turbo_mode.turbo(SimpleNamespace(**values))
 
-    assert of() == Turbo(nonstop=True, nearby=True, short=True, experts=8, trims=True)
-    assert of(turbo="off", turbo_experts="5") is None
+    assert of() == Turbo(nonstop=True, nearby=True, short=True, experts=5, trims=True)
+    assert of(turbo="off", turbo_experts="8") is None
     assert of(turbo_nonstop="off", turbo_experts="6") == Turbo(nonstop=False, experts=6)
     assert of(turbo_nearby="off", turbo_trims="off") == Turbo(nearby=False, trims=False)
     assert of(turbo_short="off") == Turbo(short=False)

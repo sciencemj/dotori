@@ -5,7 +5,7 @@
 *Dotori* (도토리) is Korean for acorn. A squirrel buries its acorns and digs up only the ones it needs; this engine does
 that with the experts of a large model. **D**isk-**O**ffloaded **T**ransformer, **O**n-demand **R**outed **I**nference.
 
-Run **Qwen4-35B-A3B** on an Apple Silicon Mac in **about 7.2 GB of memory**, at 20 to 28 tokens a second.
+Run **Qwen4-35B-A3B** on an Apple Silicon Mac in **about 7.2 GB of memory**, at 40 to 60 tokens a second.
 
 [한국어](https://github.com/sciencemj/dotori/blob/main/README.ko.md) · [Model on Hugging Face](https://huggingface.co/sciencemj/Qwen4-35B-A3B-4bit-on-ssd)
 
@@ -16,13 +16,13 @@ experts in every layer. This engine leaves the experts on the SSD and keeps only
 
 ## Try it
 
-You need a Mac with Apple Silicon, 16 GB of memory, 33 GB of free disk space and [uv](https://docs.astral.sh/uv/).
+You need a Mac with Apple Silicon, 16 GB of memory, 35 GB of free disk space and [uv](https://docs.astral.sh/uv/).
 
 ```bash
 uvx dotori
 ```
 
-The first start asks a few things step by step: whether to download the model (32 GB, into `~/.cache/huggingface`) or use a
+The first start asks a few things step by step: whether to download the model (34 GB, into `~/.cache/huggingface`) or use a
 folder you have, how much memory it may take, how long a conversation may get, and how long it thinks. After that it is
 ready in a few seconds.
 
@@ -143,13 +143,36 @@ starts. Prompts are read as without it. Under "Turbo mode in detail" each part h
 | `turbo_nearby` | on | experts in memory count a little more when a layer chooses, so fewer come from the SSD | a little different |
 | `turbo_short` | on | guesses at the next words come from the 40,960 most common words and all Korean ones | the same |
 | `turbo_trims` | on | the GPU starts sooner, and the next layer's experts are guessed with smaller numbers | the same |
-| `turbo_experts` | 8 | how many experts of a layer work on a word: 8, 6 or 5. The model was trained with 8 | different below 8 |
+| `turbo_experts` | 5 | how many experts of a layer work on a word: 5, 6 or 8. The model was trained with 8 | different below 8 |
 
 "The same" is apart from rounding. With `turbo_nearby` an answer also depends a little on what was said before it, because that
 decides which experts are in memory. With `--turbo-nearby off` it does not.
 
-6 and 5 experts count only together with `matrices`: a file with better versions of the matrices that every word uses, which
-take the place of those in the model folder. There is no such file to download yet; without it 8 experts run.
+### Calibrated matrices
+
+Fewer than 8 experts would make the answers worse. So dotori also downloads a file with better versions of the matrices that
+every word uses, 1.6 GB, and takes them instead of those of the model. They were rounded to 4 bits once more from
+Qwen's original, this time so that the errors cancel out on real texts. With them and 5 experts dotori answers about as well as
+the model did before with 8:
+
+| | `--turbo off --matrices off` | the default |
+|---|---|---|
+| maths in English and Korean, and Python: 482 questions | 448 right | 444 right |
+| of these 300 in Korean | 274 | 268 |
+| surprise at 24,000 words it did not write (nats a word, less is better) | 1.72 | 1.57 |
+| tool calls, 44, without and with thinking | 42, 44 | 40, 44 |
+| questions about 40 simple pictures | 32 | 34 |
+| facts found again in 40,000 tokens | 10 of 10 | 10 of 10 |
+
+The differences in the questions may be chance (p = 0.5, and 0.2 for the Korean ones).
+
+`matrices` set to `off` leaves the file out; then 8 experts run. With a model folder of your own (`--model`) dotori cannot know
+whether the matrices belong to it: if it holds this model, download the file and name it.
+
+```bash
+uvx hf download sciencemj/Qwen4-35B-A3B-4bit-on-ssd matrices.safetensors --revision matrices --local-dir .
+dotori --model ~/models/qwen4 --matrices matrices.safetensors
+```
 
 `serve`, `settings` and `setup` are commands only as a single word: to ask the model about one, add a word or a question mark.
 
@@ -157,17 +180,21 @@ take the place of those in the model folder. There is no such file to download y
 
 Measured on one Mac: M5, 16 GB, on power. Other chips and slower SSDs were not tried yet.
 
-With [turbo mode](#turbo-mode), the default, against without it; both took turns, answers of 200 tokens:
+With [turbo mode](#turbo-mode) and the [calibrated matrices](#calibrated-matrices), the default, against `--turbo off
+--matrices off`. Four rounds in turns, with other programs open:
 
-| tokens/s | `--turbo off` | turbo mode | |
+| tokens/s | without | default | |
 |---|---|---|---|
-| chat | 31.9 | 48.9 | +53% |
-| code | 33.4 | 55.2 | +65% |
-| tool calls | 32.0 | 51.1 | +60% |
+| chat, the likeliest words | 31.3 | 53.5 | +71% |
+| code, the same | 33.0 | 63.2 | +92% |
+| tool calls, the same | 32.1 | 66.9 | +108% |
+| conversation as the app has it: thinks a little, chooses freely | 28.5 | 51.8 | +82% |
+| summary of a text of 8,000 tokens | 25.5 | 40.6 | +59% |
 
-After a text of 20,000 tokens it was 38 instead of 22 to 27. The most memory is about the same, 7.3 GB. A word takes 0.27 J instead of 0.32 on
-power; on battery, where the [steady clock](#how-it-works) rests, 0.18 without turbo mode. Whether the screen of the Mac stays as
-smooth was not measured.
+Reading a question takes as long as before. With it, whole answers came 1.6 times as fast, and the summary 1.2 times.
+The most memory was 7.6 GB instead of 7.8 in all of this, and 7.3 for short questions. A word takes 0.22 J instead of 0.32 on
+power; on battery, where the [steady clock](#how-it-works) rests, 0.18 without turbo mode. Whether the screen of the Mac stays
+as smooth was not measured.
 
 All that follows is older and without turbo mode.
 
@@ -275,7 +302,7 @@ so it needs 0.4 GB for a million pixels instead of 1.6 and nothing afterwards.
 
 The SSD is only read, never written to.
 
-Without turbo mode the answers are those of the 4-bit model: with the same order of operations, all 108 checked steps were equal to Apple's
+With `--turbo off --matrices off` the answers are those of the 4-bit model: with the same order of operations, all 108 checked steps were equal to Apple's
 mlx-lm to the last bit. The engine normally joins some multiplications to be faster, which changes the rounding a little.
 It also remembers a conversation in 8 bits instead of 16 (`kv_bits`), which saves 0.6 GB at the limit. In a test with
 16,000 tokens that changed the answers no more than the rounding does.

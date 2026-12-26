@@ -17,19 +17,31 @@ from dotori import settings
 REPO = "sciencemj/Qwen4-35B-A3B-4bit-on-ssd"
 SIGHT = "vision.safetensors"  # the part of the model that sees pictures
 DRAFT = "mtp.safetensors"  # the part that guesses words
+# Better versions of many of its matrices, and the branch of REPO that has them. In the main branch
+# dotori 0.4.0 and older would download them too, without using them.
+MATRICES = "matrices.safetensors", "matrices"
 # what follows /picture: a file, as a terminal writes it when one is dropped there, and a question
 PICTURE = re.compile(r"""('[^']+'|"[^"]+"|(?:\\.|[^\s\\])+)\s*(.*)""", re.DOTALL)
 GREY, PLAIN = ("\033[90m", "\033[0m") if sys.stdout.isatty() else ("", "")
 
 
 def model_folder(args: Any) -> Path:
+    """Downloads what is needed and not there yet. Then `args.matrices` is a file, or empty."""
+    wanted, args.matrices = args.matrices, "" if args.matrices == "off" else args.matrices
     if args.model:
+        # It may be another model with matrices of the same shapes: only the user can know.
         return Path(args.model)
-    from huggingface_hub import snapshot_download
+    from huggingface_hub import hf_hub_download, snapshot_download
 
     # Pictures may never come: leave out what is for that.
     unused = [SIGHT] if args.draft == "on" else [SIGHT, DRAFT]
-    return Path(snapshot_download(REPO, ignore_patterns=unused))
+    folder = Path(snapshot_download(REPO, ignore_patterns=unused))
+    if not wanted:
+        try:
+            args.matrices = hf_hub_download(REPO, MATRICES[0], revision=MATRICES[1])
+        except OSError as error:  # no network, or no room: all works without them
+            print(f"Going on without the calibrated matrices: {error}", file=sys.stderr)
+    return folder
 
 
 def get_sight(args: Any, folder: Path) -> None:
