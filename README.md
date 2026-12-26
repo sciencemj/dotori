@@ -29,7 +29,7 @@ ready in a few seconds.
 
 ```bash
 dotori "Why is the sky blue?"     # one question
-dotori --think off                # answer at once: off, low (default), high, xhigh
+dotori --think off                # answer at once: off, low, high (default), xhigh
 dotori --model ~/models/qwen4     # a folder you downloaded yourself
 dotori serve                      # a server with an OpenAI-style API, see below
 dotori settings                   # a screen to change the settings for good
@@ -207,7 +207,7 @@ The default, `--turbo off` with the matrices, is about as fast as the first colu
 | chat, the likeliest words | 31.3 | 53.5 | +71% |
 | code, the same | 33.0 | 63.2 | +92% |
 | tool calls, the same | 32.1 | 66.9 | +108% |
-| conversation as the app has it: thinks a little, chooses freely | 28.5 | 51.8 | +82% |
+| conversation with `--think low`, chooses freely | 28.5 | 51.8 | +82% |
 | summary of a text of 8,000 tokens | 25.5 | 40.6 | +59% |
 
 Reading a question takes as long as before. With it, whole answers came 1.6 times as fast, and the summary 1.2 times.

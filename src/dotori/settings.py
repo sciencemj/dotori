@@ -114,7 +114,7 @@ GROUPS = {
         ),
     },
     "Answers": {
-        "think": Setting("low", "Thinking", "how long to think before an answer", THINK),
+        "think": Setting("high", "Thinking", "how long to think before an answer", THINK),
     },
     "Server": {
         "host": Setting(
@@ -137,7 +137,7 @@ GROUPS = {
     },
     "Advanced": {
         "max_tokens": Setting(
-            8192,
+            32768,
             "Longest answer",
             "longest answer in tokens, with thoughts",
             low=1,

@@ -76,15 +76,15 @@ def test_what_was_chosen_is_saved_and_a_step_can_be_taken_back(file: Path):
     async def use(screen: Setup, press: Any) -> None:
         await press("enter", "down")
         assert "about 5.7 GB" in say(screen, "#store")  # already before it is chosen
-        await press("enter", "up", "enter", "down", "down", "enter")
+        await press("enter", "up", "enter", "down", "enter")
         about = say(screen, "#about")
         assert "3.0 GB" in about and "16,000 tokens" in about and "Thinking xhigh" in about
         await press("escape")
         assert "Thinking" in say(screen, "#title") and screen.list.highlighted == 3
-        await press("up", "enter", "down", "enter")
+        await press("up", "up", "enter", "down", "enter")
 
     assert on_screen(use) == "saved"
-    assert json.loads(file.read_text()) == {"pool_gb": 3.0, "context": 16000, "think": "high"}
+    assert json.loads(file.read_text()) == {"pool_gb": 3.0, "context": 16000, "think": "low"}
 
 
 def test_a_folder_can_be_dropped_and_must_hold_the_model(file: Path, tmp_path: Path):
@@ -188,7 +188,7 @@ def test_the_steps_come_before_the_first_download_only(
     class Steps:
         def run(self) -> str:
             did.append("asked")
-            settings.save(settings.load()[0] | {"think": "high"})
+            settings.save(settings.load()[0] | {"think": "low"})
             return "start"
 
     def go_on(args: Any, *_: Any) -> None:
@@ -208,7 +208,7 @@ def test_the_steps_come_before_the_first_download_only(
     with pytest.raises(KeyboardInterrupt):
         cli.main()
     assert ("asked" in did) == asked and len(did) == 1 + asked
-    assert did[-1].think == ("high" if asked else "low")  # what was just chosen counts
+    assert did[-1].think == ("low" if asked else "high")  # what was just chosen counts
     assert did[-1].question == [g for g in given if g not in ("setup", "--model", "MODEL")]
 
 

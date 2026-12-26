@@ -587,7 +587,7 @@ def test_think_changed_in_the_settings_counts_in_the_conversation(
         while top.here != "think":
             await pilot.press("down")
         await pilot.press("right", "escape")
-        await until(lambda: chat.effort == "high")
+        await until(lambda: chat.effort == "xhigh")
 
     on_screen(lambda: chat, use)
 

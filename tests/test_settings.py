@@ -174,10 +174,10 @@ def test_the_screen_changes_checks_and_saves(file: Path):
             return json.loads(file.read_text())
 
         await go_to(screen, press, "think")
-        await press("right")
-        assert saved() == {"think": "high"} and "Saved" in say(screen, "#note")
-        assert "high" in str(rows(screen)) and changed(screen) == ["think"]
-        await press("left", "left")
+        await press("left")
+        assert saved() == {"think": "low"} and "Saved" in say(screen, "#note")
+        assert "low" in str(rows(screen)) and changed(screen) == ["think"]
+        await press("left")
         assert screen.values["think"] == "off"
         await press("d")
         assert saved() == {} and changed(screen) == []
