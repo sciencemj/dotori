@@ -31,13 +31,14 @@ uvx dotori
 ```
 
 처음 실행하면 몇 가지를 차례로 묻습니다. 모델을 받을지(34GB, `~/.cache/huggingface`) 이미 있는 폴더를 쓸지, 메모리를 얼마나
-쓸지, 대화를 얼마나 길게 할지, 얼마나 생각할지입니다. 그다음부터는 몇 초 안에 켜집니다.
+쓸지, 대화를 얼마나 길게 할지, 얼마나 생각할지, [터보 모드](#터보-모드)를 쓸지입니다. 그다음부터는 몇 초 안에 켜집니다.
 
 ```bash
 dotori "하늘은 왜 파래?"           # 질문 하나
 dotori --think off                # 생각하지 않고 바로 답하기: off, low, high(기본), xhigh
 dotori --model ~/models/qwen4     # 직접 받은 모델 폴더
 dotori serve                      # OpenAI 방식 API 서버(아래 참고)
+dotori pi                         # 코딩 에이전트 pi를 이 모델로 쓰기(아래 참고)
 dotori settings                   # 설정 화면
 dotori setup                      # 처음에 물은 것을 다시 차례로 정하기
 ```
@@ -102,6 +103,8 @@ for chunk in client.chat.completions.create(model="qwen4-35b-a3b", messages=ques
   하고(`data:image/jpeg;base64,...`) 요청 하나는 16MB까지입니다. 인터넷 주소는 `web_pictures`를 `on`으로 바꿔야 받습니다.
   켜면 이 Mac이 어느 주소에 접속할지를 서버를 쓰는 쪽이 정하게 됩니다. 집이나 회사 안쪽 주소에는 접속하지 않고, 요청
   하나의 사진은 모두 합쳐 32MB, 60초까지입니다.
+- **터보 모드:** `GET /v1/turbo`는 켜져 있는지 알려 주고, `POST /v1/turbo`에 `{"turbo": "on"}`이나 `"off"`를 보내면 다음
+  답부터 바뀝니다. 서버를 쓰는 모두에게, 서버를 끌 때까지 적용됩니다.
 - **거절하는 것:** 동영상, 소리, 1보다 큰 `n`, `response_format`(JSON 모드), 페널티, `logprobs`.
 - **단어를 고르는 방식:** Qwen이 권하는 값을 씁니다. 생각할 때는 temperature 1.0, `top_p` 0.95, 생각하지 않을 때는 0.7과
   0.8입니다. 요청이나 설정에 값을 적으면 그 값이 먼저입니다.
@@ -119,6 +122,49 @@ for chunk in client.chat.completions.create(model="qwen4-35b-a3b", messages=ques
   답은 설정의 `max_tokens`에서 끊습니다.
 - **이 Mac에서만 접속:** 웹 페이지도 쓸 수 없습니다. 다른 기기에서 쓰려면 `host`와 `api_key`를 정하세요. 통신은 암호화하지
   않습니다.
+
+## 코딩 에이전트 pi
+
+[pi](https://pi.dev)는 실행한 폴더에서 코드를 읽고, 고치고, 실행하는 코딩 에이전트입니다. pi를 설치해 두었다면 명령 하나로 모델을
+열고 pi를 시작합니다.
+
+```bash
+dotori pi
+dotori --turbo on pi --continue   # `pi` 앞은 dotori의 옵션, 뒤는 pi에 넘길 옵션과 질문
+```
+
+모델은 pi를 쓰는 동안만 켜져 있습니다. `dotori serve`가 이미 켜져 있으면 그 서버를 쓰고, pi를 끝내도 끄지 않습니다. 대화는
+128,000토큰까지 이어지고 메모리는 최대 10.4GB를 씁니다. [설정](#설정)에서 `context`를 바꿨거나 `dotori --context 64000 pi`처럼 적으면
+그 값을 따릅니다. 생각 정도도 설정을 따르며, pi의 `/thinking`으로 바꿀 수 있습니다. `/turbo on`과 `/turbo off`는
+다음 답부터 [터보 모드](#터보-모드)를 켜고 끄며, `/turbo`는 지금 상태를 보여 줍니다. 켜져 있으면 화면 아래에 표시됩니다. pi의 설정 파일은 고치지 않습니다.
+그래서 `pi`만 실행하면 이 모델이 없습니다. 지난 대화는 `dotori pi --session ...`이나 `dotori pi --continue`로 이어 가세요. 서버가
+남기는 말은 `~/.local/state/dotori/pi.log`에 있습니다. 사진을 쓰려면 `dotori[pictures]`로 설치하세요. pi는 남은 자리가 16,000토큰(pi 설정의
+`compaction.reserveTokens`)보다 적어지면 대화를 요약하므로 `context`는 그보다 넉넉하게 두세요.
+
+pi의 모델 목록에 늘 넣어 두고 싶으면 `dotori serve`를 직접 켜고 `~/.pi/agent/models.json`에 아래 내용을 넣은 뒤 `/model`로 고르세요. 이때는 `/turbo`가 없습니다.
+`contextWindow`에는 dotori의 `context`를 적습니다. `api_key`를 정했다면 `apiKey`에 적습니다.
+
+```json
+{
+  "providers": {
+    "dotori": {
+      "baseUrl": "http://127.0.0.1:8435/v1",
+      "api": "openai-completions",
+      "apiKey": "none",
+      "models": [
+        {
+          "id": "qwen4-35b-a3b",
+          "reasoning": true,
+          "thinkingLevelMap": { "off": "none", "minimal": null, "medium": null, "xhigh": "xhigh" },
+          "input": ["text", "image"],
+          "contextWindow": 64000,
+          "maxTokens": 32768
+        }
+      ]
+    }
+  }
+}
+```
 
 ## 설정
 
@@ -184,7 +230,8 @@ uvx hf download sciencemj/Qwen4-35B-A3B-4bit-dotori-16GB-Mac matrices.safetensor
 dotori --model ~/models/qwen4 --matrices matrices.safetensors
 ```
 
-`serve`, `settings`, `setup`은 한 단어만 썼을 때 명령입니다. 모델에게 그 단어를 물으려면 물음표나 다른 말을 붙이세요.
+`serve`, `settings`, `setup`은 한 단어만 썼을 때 명령입니다. 모델에게 그 단어를 물으려면 물음표나 다른 말을 붙이세요. `pi`는 첫
+단어이면 늘 명령입니다. `pi`로 시작하는 질문은 따옴표로 묶으세요.
 
 ## 속도
 

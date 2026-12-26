@@ -1,9 +1,10 @@
-"""Talk to Qwen4-35B-A3B in the terminal:   dotori ["a question" | serve | settings | setup]"""
+"""Talk to Qwen4-35B-A3B in the terminal:   dotori ["a question" | serve | pi | settings | setup]"""
 
 import argparse
 import os
 import platform
 import re
+import shutil
 import signal
 import sys
 import time
@@ -25,6 +26,7 @@ DRAFT = "mtp.safetensors"  # the part that guesses words
 MATRICES = "matrices.safetensors", "matrices"
 # what follows /picture: a file, as a terminal writes it when one is dropped there, and a question
 PICTURE = re.compile(r"""('[^']+'|"[^"]+"|(?:\\.|[^\s\\])+)\s*(.*)""", re.DOTALL)
+PI_CONTEXT = 128_000  # an agent reads many files: `context` with pi where the user has set none
 GREY, PLAIN = ("\033[90m", "\033[0m") if sys.stdout.isatty() else ("", "")
 
 
@@ -375,6 +377,9 @@ def say(chat: Chat, files: list[str], question: str) -> None:
 def arguments(given: list[str] | None = None) -> Any:
     """The settings, from the flags first and then from the file, and what to do with them."""
     values, wrong = settings.load()
+    own, rest = for_pi(sys.argv[1:] if given is None else given)
+    if rest is not None and values["context"] == settings.SETTINGS["context"].default:
+        values["context"] = PI_CONTEXT
     parser = argparse.ArgumentParser(
         prog="dotori",
         description="Qwen4-35B-A3B on a Mac in about 7.2 GB of memory.",
@@ -385,7 +390,8 @@ def arguments(given: list[str] | None = None) -> Any:
         nargs="*",
         help="one question; without it, a conversation. The single word `serve` starts a server "
         "with an OpenAI-style API, `settings` opens the settings, and `setup` asks for the most "
-        "important ones step by step",
+        "important ones step by step. `pi` starts the coding agent pi with this model; what "
+        "follows that word is for pi",
     )
     parser.add_argument(
         "--picture",
@@ -412,9 +418,11 @@ def arguments(given: list[str] | None = None) -> Any:
                 help=setting.about,
             )
     parser.add_argument("--max-prompt", help=argparse.SUPPRESS)  # see settings.OLD
-    args: Any = parser.parse_args(given)
+    args: Any = parser.parse_args(own)
     word = args.question[0] if len(args.question) == 1 else ""
     args.command = word if word in ("serve", "settings", "setup") else "chat"
+    if rest is not None:
+        args.command, args.rest = "pi", rest
     if args.picture and (args.command != "chat" or not args.question):
         parser.error("--picture needs a question; in a conversation write /picture FILE question")
     if args.command in ("settings", "setup"):
@@ -427,6 +435,14 @@ def arguments(given: list[str] | None = None) -> Any:
     if wrong := [w for w in wrong if w != settings.OLD]:
         parser.error(f"{settings.path()}: {'; '.join(wrong)}. `dotori settings` mends it")
     return args
+
+
+def for_pi(given: list[str]) -> tuple[list[str], list[str] | None]:
+    """What stands before the command `pi`, and what behind it; None: that is not the command."""
+    at = 0
+    while at < len(given) and given[at].startswith("-"):  # all flags but --help have a value
+        at += 1 if "=" in given[at] or given[at] in ("-h", "--help") else 2
+    return (given[:at], given[at + 1 :]) if given[at : at + 1] == ["pi"] else (given, None)
 
 
 def value_of(command: str, line: str) -> str | None:
@@ -461,7 +477,10 @@ def main() -> None:
     if (sys.platform, platform.machine()) != ("darwin", "arm64"):
         sys.exit("This needs a Mac with Apple Silicon.")
 
-    new = args.command == "chat" and not args.model and not settings.path().exists()
+    if args.command == "pi" and not shutil.which("pi"):
+        sys.exit("The coding agent pi is not installed: https://pi.dev says how.")
+
+    new = args.command in ("chat", "pi") and not args.model and not settings.path().exists()
     if args.command == "setup" or (new and on_screen):
         from dotori.screens import Setup
 
@@ -475,6 +494,10 @@ def main() -> None:
         from dotori.server import serve
 
         return serve(args)
+    if args.command == "pi":
+        from dotori.pi import run
+
+        sys.exit(run(args))
     folder = model_folder(args)
     if on_screen and not args.question:
         from dotori.screens import Talk

@@ -344,6 +344,9 @@ STEPS = {
     "Length of a conversation": "How much the model remembers of a conversation, with its answers. "
     "1,000 tokens are about two pages of English.",
     "Thinking": "How long the model thinks before it answers. In a conversation /think changes it.",
+    "Turbo mode": "Answers come 1.6 to 2.1 times as fast, less with a model folder of your own. "
+    "Fewer experts work on each word: in our tests nearly as many answers were right (444, not 448 "
+    "of 482), but odd words may slip in more often. In a conversation /turbo changes it.",
     "All set": "\n\n`dotori settings` changes this later. `dotori serve` is for other programs.",
 }
 LENGTHS = {16000: "a long chat", 64000: "about 120 pages", 128000: "about 250 pages"}
@@ -451,6 +454,11 @@ class Setup(Burrow[str]):
             return self.numbers("context", {f"{n:,} tokens, {x}": n for n, x in LENGTHS.items()})
         if self.step == 3:
             return {f"{how:6} {about}": {"think": how} for how, about in EFFORTS.items()}
+        if self.step == 4:
+            return {
+                "Off: as the model was trained": {"turbo": "off"},
+                "On: faster": {"turbo": "on"},
+            }
         return {"Save, and start to talk": "start", "Only save": "saved"}
 
     def numbers(self, name: str, ways: dict[str, Any]) -> dict[str, dict[str, Any] | str]:
@@ -469,7 +477,7 @@ class Setup(Burrow[str]):
             done.append(*(SMALL if n <= self.step else ("·", SOFT))).append(" ")
         self.tell("#title", done.append(f"\n\n{title}", f"bold {INK}"))
         if self.step == len(STEPS) - 1:
-            names = ("model", "pool_gb", "context", "think")
+            names = ("model", "pool_gb", "context", "think", "turbo")
             rows = [(settings.SETTINGS[n].label, settings.shown(n, self.values[n])) for n in names]
             about = "\n".join(f"{label:22}{value}" for label, value in rows) + about
         self.tell("#about", about)

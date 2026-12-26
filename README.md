@@ -32,14 +32,15 @@ uvx dotori
 ```
 
 The first start asks a few things step by step: whether to download the model (34 GB, into `~/.cache/huggingface`) or use a
-folder you have, how much memory it may take, how long a conversation may get, and how long it thinks. After that it is
-ready in a few seconds.
+folder you have, how much memory it may take, how long a conversation may get, how long it thinks, and whether to use
+[turbo mode](#turbo-mode). After that it is ready in a few seconds.
 
 ```bash
 dotori "Why is the sky blue?"     # one question
 dotori --think off                # answer at once: off, low, high (default), xhigh
 dotori --model ~/models/qwen4     # a folder you downloaded yourself
 dotori serve                      # a server with an OpenAI-style API, see below
+dotori pi                         # the coding agent pi with this model, see below
 dotori settings                   # a screen to change the settings for good
 dotori setup                      # the first questions again, step by step
 ```
@@ -140,6 +141,8 @@ for chunk in client.chat.completions.create(model="qwen4-35b-a3b", messages=ques
   (`data:image/jpeg;base64,...`), in requests of up to 16 MB. Web addresses are refused unless you set `web_pictures` to
   `on`: then whoever may use the server decides which addresses this Mac visits. It never visits those of your own
   network, and the pictures of a request may have 32 MB and take 60 seconds together.
+- **Turbo mode:** `GET /v1/turbo` says whether it is on, and `POST /v1/turbo` with `{"turbo": "on"}` or `"off"` switches it
+  from the next answer on, for everyone who uses the server and until it ends.
 - **What it refuses:** videos, sound, `n` above 1, `response_format` (JSON mode), penalties and `logprobs`.
 - **How it chooses words:** as Qwen recommends, with temperature 1.0 and `top_p` 0.95, or 0.7 and 0.8 when it does not
   think. What a request or your settings say goes first.
@@ -159,6 +162,49 @@ for chunk in client.chat.completions.create(model="qwen4-35b-a3b", messages=ques
   answer is also cut at `max_tokens` of the settings, even if a request asks for more.
 - **Only this Mac can reach it,** and web pages cannot. For other machines set `host` and an `api_key`; the connection is
   not encrypted.
+
+## The coding agent pi
+
+[pi](https://pi.dev) reads, writes and runs code in the folder where you start it. With pi installed, one command opens the
+model and starts pi with it:
+
+```bash
+dotori pi
+dotori --turbo on pi --continue   # before `pi`: flags of dotori; behind it: options and questions for pi
+```
+
+The model is there as long as pi runs. If a `dotori serve` runs already, pi uses that one and leaves it running. A
+conversation may get 128,000 tokens long here, which takes up to 10.4 GB of memory; another `context` in the
+[settings](#settings), or `dotori --context 64000 pi`, goes before that. How long the model thinks comes from the settings
+too, and `/thinking` in pi changes it. `/turbo on` and `/turbo off` switch [turbo mode](#turbo-mode) from the next answer on, and `/turbo` shows it; while
+it is on, the bottom of the screen says so. The files of pi stay as they are, so pi by itself does not know this model: go on with an earlier session by
+`dotori pi --session ...` or `dotori pi --continue`. What the server has to say is in `~/.local/state/dotori/pi.log`. Pictures
+need `dotori[pictures]`. pi sums up a conversation when less than 16,000 tokens are left (`compaction.reserveTokens` in its own settings), so keep `context` well above that.
+
+To have the model in pi's own list instead, start `dotori serve` yourself and add this to `~/.pi/agent/models.json`. Then
+choose it with `/model`. There is no `/turbo` then. `contextWindow` is the `context` of dotori, and `apiKey` its `api_key` if you set one:
+
+```json
+{
+  "providers": {
+    "dotori": {
+      "baseUrl": "http://127.0.0.1:8435/v1",
+      "api": "openai-completions",
+      "apiKey": "none",
+      "models": [
+        {
+          "id": "qwen4-35b-a3b",
+          "reasoning": true,
+          "thinkingLevelMap": { "off": "none", "minimal": null, "medium": null, "xhigh": "xhigh" },
+          "input": ["text", "image"],
+          "contextWindow": 64000,
+          "maxTokens": 32768
+        }
+      ]
+    }
+  }
+}
+```
 
 ## Settings
 
@@ -228,6 +274,7 @@ dotori --model ~/models/qwen4 --matrices matrices.safetensors
 ```
 
 `serve`, `settings` and `setup` are commands only as a single word: to ask the model about one, add a word or a question mark.
+`pi` is one whenever it is the first word: put a question that begins with it in quotes.
 
 ## How fast
 
