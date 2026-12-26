@@ -11,7 +11,7 @@ from collections import Counter
 from collections.abc import Callable, Collection, Iterable, Iterator
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
-from queue import SimpleQueue
+from queue import Empty, SimpleQueue
 from typing import Any
 
 import numpy as np
@@ -349,7 +349,7 @@ STEPS = {
 LENGTHS = {16000: "a long chat", 64000: "about 120 pages", 128000: "about 250 pages"}
 TURBO = "turbo", *settings.GROUPS["Turbo mode in detail"]
 # need no new start
-LIVE = "think", "context", "max_tokens", "temperature", "top_p", "top_k", "floor", *TURBO
+LIVE = "think", "context", "max_tokens", "temperature", "top_p", "top_k", "floor", "repeats", *TURBO
 EFFORTS = {
     "off": "answers at once",
     "low": "a short thought first",
@@ -657,6 +657,18 @@ class Sketch(Vertical):
             self.box.collapsed = bool(self.canvas.strips)
 
 
+class Choice(OptionList):
+    """What to do with an answer that repeats itself."""
+
+    def __init__(self) -> None:
+        super().__init__(
+            Option("Go back to before that and write on anew", "back"),
+            Option("Let it go on, it is meant to be so", "on"),
+            Option("End the answer here", "end"),
+        )
+        self.border_title = "The answer seems to repeat itself (⏎ choose)"
+
+
 class Talk(Burrow[None]):
     """A conversation. The model works in a thread of its own, which says in `news` what it has
     done; the screen looks there a few times a second, so that it does not hold up the model."""
@@ -681,6 +693,10 @@ class Talk(Burrow[None]):
     Collapsible Contents {{ padding: 0 0 0 2; color: {SOFT}; }}
     Markdown {{ background: {SOIL}; padding: 0; margin: 0; }}
     Sketch {{ height: auto; }}
+    Choice, Choice:focus {{
+        height: auto; margin: 0 0 1 0; border: round {ACORN}; background: {SOIL};
+        border-title-color: {LIGHT};
+    }}
     Canvas {{ height: 0; margin: 0 0 1 0; }}
     Question, Question:focus {{
         height: auto; max-height: 8; margin: 0 1; padding: 0 1;
@@ -698,6 +714,7 @@ class Talk(Burrow[None]):
         self.thread = ThreadPoolExecutor(1)
         self.news: SimpleQueue[tuple[str, str]] = SimpleQueue()
         self.failed: BaseException | None = None
+        self.choice: SimpleQueue[str] = SimpleQueue()  # of the user, for `decide`
         self.record: list[str] = []  # what stays in the terminal afterwards
         self.busy = False  # with an answer
         self.answer: Markdown | None = None  # its text since the last drawing
@@ -742,6 +759,7 @@ class Talk(Burrow[None]):
     def open(self) -> None:
         try:
             self.chat = self.make()
+            self.chat.decide = self.decide
         except BaseException as error:
             self.failed = error
             self.news.put(("failed", ""))
@@ -758,6 +776,17 @@ class Talk(Burrow[None]):
             self.failed = error
             self.news.put(("failed", ""))
         self.news.put(("end", ""))
+
+    def decide(self) -> str:
+        """Asks the user about an answer that repeats itself, and waits."""
+        self.choice = SimpleQueue()
+        self.news.put(("choice", ""))
+        while not self.chat.stop:
+            try:
+                return self.choice.get(timeout=0.1)
+            except Empty:
+                pass
+        return "end"
 
     def think(self, effort: str) -> Iterator[tuple[str, str]]:
         if effort:
@@ -815,7 +844,8 @@ class Talk(Burrow[None]):
         self.question.sent()
         self.busy, self.said, self.thought, self.kind = True, "", "", ""
         self.parts, self.answer, self.sketch = Parts(), None, None
-        self.record.append(f"> {text}\n\n")
+        self.asked = f"> {text}\n\n"
+        self.record.append(self.asked)
         self.wait = Static(classes="quiet")
         await self.log_.mount(Static(Text(text), classes="you"), self.wait)
         self.log_.anchor()
@@ -847,6 +877,12 @@ class Talk(Burrow[None]):
             if kind == "note":
                 self.record[-1] += f"{text}\n\n"
                 await self.log_.mount(Static(Text(text), classes="note"), before=self.wait)
+            elif kind == "choice":
+                await self.log_.mount(choice := Choice(), before=self.wait)
+                if not self.question.text:  # else the user is writing; tab leads there too
+                    choice.focus()
+            elif kind == "back":
+                await self.back()
             elif kind == "end":
                 await self.end()
             elif text:
@@ -859,6 +895,27 @@ class Talk(Burrow[None]):
             await self.log_.mount(note, before=self.wait if self.busy else None)
         if pieces or self.ticks % 4 == 0:
             self.look_at_all()
+
+    async def on_option_list_option_selected(self, event: OptionList.OptionSelected) -> None:
+        if isinstance(event.option_list, Choice):
+            self.choice.put(str(event.option_id))
+            await self.chosen()
+
+    async def chosen(self) -> None:
+        if gone := self.query(Choice):
+            await gone.remove()
+            self.question.focus()
+
+    async def back(self) -> None:
+        """The answer comes anew."""
+        shown = list(self.log_.children)
+        you = max(i for i, w in enumerate(shown) if w.has_class("you"))
+        await self.log_.remove_children(
+            [w for w in shown[you + 1 :] if w is not self.wait and not w.has_class("note")]
+        )
+        self.said, self.thought, self.kind = "", "", ""
+        self.parts, self.answer, self.sketch = Parts(), None, None
+        self.record[-1] = self.asked
 
     async def add(self, kind: str, text: str) -> None:
         if kind == "thought":
@@ -905,6 +962,7 @@ class Talk(Burrow[None]):
 
     async def end(self) -> None:
         self.busy = False
+        await self.chosen()
         if self.kind == "said":
             await self.say("", end=True)
             self.record[-1] = self.record[-1].rstrip() + "\n\n"

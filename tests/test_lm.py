@@ -35,6 +35,38 @@ def test_chinese_begins_only_where_it_is_clearly_meant():
     assert left(6, 5, 1, 0, 3, 0, 0, 0) == [0, 1, 6]
 
 
+def test_an_answer_that_turns_in_a_circle_is_noticed():
+    vocab = {"</think>": 1, "<tool_call>": 2, "</tool_call>": 3, "```": 4}
+    repeats = lm.Repeats(vocab)
+
+    def noticed(*tokens: int) -> int | None:
+        """After how many tokens."""
+        repeats.reset()
+        return next((n for n, t in enumerate(tokens, 1) if repeats.add(t)), None)
+
+    text = [*range(10, 110)]
+    circle = [*range(200, 230)]
+    assert noticed(*text, *circle * 20) == 100 + 90 + 7 + 154  # the fourth time, then 0.6 * 256
+    assert repeats.start == 100
+    assert noticed(*text, 1, *text, *circle * 20) and repeats.start == 201
+    assert noticed(*text * 3) is None
+    assert noticed(*text * 3, 1, *text) is None  # drafts in the thoughts
+    assert noticed(*circle * 20, 1) and repeats.start == 0
+    for begin, end in ((4, 4), (2, 3)):  # code may do so for longer
+        assert noticed(begin, *circle * 20, end) is None
+        assert noticed(begin, *circle * 60) and repeats.start == 1
+    assert noticed(4, *circle, 4, *circle * 20) is not None  # behind the code
+    assert noticed(*[7] * 300) and repeats.start == 0
+
+
+def test_a_word_is_not_chosen_again_at_one_place():
+    process = lm.other_than([2, 0], 3)
+    logits = mx.zeros((1, 4))
+    assert process(mx.array([9, 9, 9]), logits).tolist() == [[-np.inf, 0, -np.inf, 0]]
+    assert process(mx.array([9, 9, 9, 1]), logits).tolist() == [[0] * 4]
+    assert lm.other_than([], 3)(mx.array([9, 9, 9]), logits).tolist() == [[0] * 4]
+
+
 def test_words_under_the_floor_are_chosen_only_where_all_are():
     def chosen(floor: float, *likely: float) -> set[int]:
         pick = lm.chooser(1.0, 0.95, 0, floor)

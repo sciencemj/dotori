@@ -19,6 +19,7 @@ from textual.widgets import Collapsible, Markdown, Static
 
 from dotori import cli, screens
 from dotori.acorn import ACORN, NOW
+from dotori.lm import Repeats
 from dotori.screens import Canvas, Settings, Sketch, Talk, ground
 
 
@@ -90,8 +91,10 @@ class Chat(cli.Chat):
             top_p=None,
             top_k=20,
             floor=None,
+            repeats="on",
         )
         self.engine, self.tokenizer = Engine(answers), SimpleNamespace(detokenizer=Words())
+        self.repeats: Any = Repeats({"</think>": "</think>"})  # type: ignore[dict-item]
         self.rule, self.messages, self.read, self.stop = None, [], [], False
         self.state = self.engine.state()
         self.size = self.unread = self.count = self.thoughts = 0
@@ -146,6 +149,119 @@ def test_the_thoughts_are_kept_apart_and_not_in_the_next_question():
     chat.engine.answers = iter(["Fine."])
     assert list(chat.ask([], "Well?"))[0] == ("said", "Fine.")
     assert chat.engine.read[-1] == len("off<u>Is it?<a>Yes it is.<u>Sure?<a><u>Well?")  # all
+
+
+LOOP = "_and_ so_ on" * 200
+
+
+def decided(chat: Chat, *choices: str) -> list[tuple[str, str]]:
+    """The answer, when the user chooses these."""
+    left = iter(choices)
+    chat.decide = lambda: next(left)
+    return [(kind, new) for kind, new in chat.ask([], "Tell me") if new or kind == "back"]
+
+
+def test_an_answer_that_repeats_itself_is_written_anew_from_before_that():
+    chat = Chat(f"Hm_</think>_Once_ upon{LOOP}", " a_ time", think="low", most=1000, context=9000)
+    pieces = decided(chat, "back")
+    at = pieces.index(("back", ""))
+    assert at < 400  # not all 600
+    assert pieces[at + 1 :] == [
+        ("thought", "Hm"),
+        ("said", "Once"),
+        ("said", " upon"),
+        ("said", " a"),
+        ("said", " time"),
+    ]
+    assert chat.messages[-1]["content"] == "Once upon a time"
+    assert (chat.count, chat.thoughts) == (6, 2)
+    assert chat.size == len("low<u>Tell me<a>") + 4
+    assert chat.engine.read[-1] == len("<a>") + 3  # but for the last of the four tokens it keeps
+
+
+def test_the_word_that_led_to_a_circle_is_not_chosen_there_again(monkeypatch: pytest.MonkeyPatch):
+    refused: list[tuple[list[str], int]] = []
+    monkeypatch.setattr(
+        "dotori.lm.other_than", lambda words, said: refused.append(([*words], said))
+    )
+    again = LOOP.replace("_and", "_or").removeprefix("_")
+    chat = Chat(f"One{LOOP}", again, " then", think="off", most=1000, context=9000)
+    decided(chat, "back", "back")
+    # the second time it goes back further, here to the beginning
+    assert refused == [([], len("<a>")), (["and"], 1), (["One"], len("<a>"))]
+    assert chat.messages[-1]["content"] == "then"
+
+
+def test_an_answer_may_go_on_repeating_itself_or_end_without_that_in_the_conversation():
+    chat = Chat(f"One{LOOP}", f"Two{LOOP}", f"Three{LOOP}", think="off", most=1000, context=9000)
+    assert len(decided(chat, "on")) == chat.count == 601  # and it asks only once
+    *_, note = decided(chat, "end")
+    assert note[0] == "note" and "repeated itself" in note[1]
+    assert chat.messages[-1]["content"] == "Two" and chat.count < 400
+    chat.args.repeats = "off"
+    assert len(decided(chat)) == 601
+
+
+def test_the_screen_asks_what_to_do_with_an_answer_that_repeats_itself():
+    chat = Chat(*[f"Once{LOOP}", " more"] * 2, f"Once{LOOP}", think="off", most=1000, context=9000)
+
+    async def use(screen: Talk, pilot: Any) -> None:
+        async def go() -> None:
+            screen.question.insert("Go")
+            await pilot.press("enter")
+            await until(lambda: screen.query(screens.Choice))
+            await pilot.pause()
+
+        await go()
+        assert isinstance(screen.focused, screens.Choice)
+        await pilot.press("enter")
+        await until(lambda: not screen.busy)
+        assert [m.source for m in screen.query(Markdown)] == ["Once more"]
+        assert screen.record == ["> Go\n\nOnce more\n\n"]
+        assert not screen.query(screens.Choice) and screen.focused is screen.question
+
+        chat.engine.answers = iter([f"Once{LOOP}"] * 2)
+        await go()
+        await pilot.press("down", "enter")
+        await until(lambda: not screen.busy)
+        assert chat.count == 601
+        await go()
+        await pilot.press("escape")  # as if it was to end
+        await until(lambda: not screen.busy)
+        assert chat.messages[-1]["content"] == "Once" and not screen.query(screens.Choice)
+
+    on_screen(lambda: chat, use)
+
+
+def test_the_program_can_be_left_while_the_screen_asks(monkeypatch: pytest.MonkeyPatch):
+    screen = Talk(
+        SimpleNamespace(think="off", context=1000),
+        lambda: Chat(f"Once{LOOP}", think="off", most=1000, context=9000),
+    )
+
+    def run() -> None:
+        async def use() -> None:
+            async with screen.run_test() as pilot:
+                screen.question.insert("Go")
+                await pilot.press("enter")
+                await until(lambda: screen.query(screens.Choice))
+
+        asyncio.run(use())
+
+    monkeypatch.setattr(screen, "run", run)
+    screen.talk()
+    assert screen.chat.engine.closed.is_set()
+
+
+def test_the_terminal_asks_too(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]):
+    monkeypatch.setattr(builtins, "input", lambda _: "b")
+    for tty in (True, False):
+        monkeypatch.setattr(sys.stdin, "isatty", lambda tty=tty: tty)
+        monkeypatch.setattr(sys.stdout, "isatty", lambda tty=tty: tty)
+        chat = Chat(f"Once{LOOP}", " more", think="off", most=1000, context=9000)
+        cli.say(chat, [], "Go")
+        assert chat.messages[-1]["content"] == ("Once more" if tty else "Once")
+        assert ("Once more" in capsys.readouterr().out) == tty
 
 
 def test_an_answer_that_is_stopped_is_kept_as_far_as_it_came():

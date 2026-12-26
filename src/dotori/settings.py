@@ -168,6 +168,13 @@ GROUPS = {
             high=100,
             unit="%",
         ),
+        "repeats": Setting(
+            "on",
+            "Endless repetition",
+            "notice when an answer only repeats itself. A conversation then asks what to do; the "
+            "server ends the answer",
+            ("on", "off"),
+        ),
         "kv_bits": Setting(
             "8",
             "Exactness of memory",

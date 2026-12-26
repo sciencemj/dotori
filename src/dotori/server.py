@@ -317,6 +317,7 @@ class Job:
     processors: list[Any]
     out: queue.SimpleQueue[int | Exception | None] = field(default_factory=queue.SimpleQueue)
     gone: threading.Event = field(default_factory=threading.Event)  # nobody waits for it any more
+    repeated: bool = False  # it ended because it only repeated itself
     known: int = 0  # tokens of the prompt that had been read before
     speed: float = 0
 
@@ -333,13 +334,14 @@ class Brain:
         get_sight: Callable[[], None] = lambda: None,
     ):
         """`get_sight` is called when pictures come: it gets the weights they need."""
-        from dotori.lm import no_stray_chinese
+        from dotori.lm import Repeats, no_stray_chinese
 
         self.thread = ThreadPoolExecutor(1)
         self.engine = self.thread.submit(engine).result()
         self.tokenizer, self.args, self.get_sight = tokenizer, args, get_sight
         self.tokenizer_lock = threading.Lock()  # it is not made for several threads
-        self.rule = no_stray_chinese(tokenizer.get_vocab())
+        vocab = tokenizer.get_vocab()
+        self.rule, self.repeats = no_stray_chinese(vocab), Repeats(vocab)
         self.kept: dict[tuple[Any, ...], Any] = {}  # tokens: the state after them, last used last
         self.closing = False
 
@@ -434,6 +436,7 @@ class Brain:
         try:
             state = self.read(job)
             count, start = 0, time.perf_counter()
+            self.repeats.reset()
             with state.lend() as lent, closing(self.say(job, lent)) as tokens:
                 for token in tokens:
                     count += 1
@@ -442,6 +445,9 @@ class Brain:
                     else:
                         job.speed = (count - 1) / (time.perf_counter() - start)
                     job.out.put(token)
+                    if self.args.repeats == "on" and self.repeats.add(token):
+                        job.repeated = True
+                        break
         except Exception as error:
             self.kept.clear()  # the keys and values it was lent may be broken too
             job.out.put(error)
@@ -634,7 +640,7 @@ class Handler(BaseHTTPRequestHandler):
 
         def end() -> tuple[str, dict[str, Any]]:
             finish = "tool_calls" if split.calls else "stop"
-            if said >= job.limit and not split.done:
+            if (said >= job.limit or job.repeated) and not split.done:
                 finish = "length"
             return finish, {
                 "prompt_tokens": len(job.ids),

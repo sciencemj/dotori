@@ -7,7 +7,8 @@ import re
 import signal
 import sys
 import time
-from collections.abc import Iterator
+from collections import defaultdict
+from collections.abc import Callable, Iterable, Iterator
 from ctypes import CDLL, c_uint64
 from pathlib import Path
 from typing import Any
@@ -77,11 +78,15 @@ def turbo_mode(engine: Any) -> str:
 class Chat:
     """A conversation. It must be used in the thread that made it: MLX wants that."""
 
+    # What to do with an answer that only repeats itself: "back" to before that and write on anew,
+    # "on" as it is, or "end" it. Whoever shows the answer may ask the user.
+    decide: Callable[[], str] = staticmethod(lambda: "end")
+
     def __init__(self, args: Any, folder: Path):
         from mlx_lm.utils import load_tokenizer
 
         from dotori.engine import Engine
-        from dotori.lm import no_stray_chinese
+        from dotori.lm import Repeats, no_stray_chinese
         from dotori.turbo import turbo
 
         self.args, self.folder = args, folder
@@ -95,7 +100,8 @@ class Chat:
             matrices=args.matrices,
         )
         self.tokenizer = load_tokenizer(folder)
-        self.rule = no_stray_chinese(self.tokenizer.get_vocab())
+        vocab = self.tokenizer.get_vocab()
+        self.rule, self.repeats = no_stray_chinese(vocab), Repeats(vocab)
         self.think(args.think)
         self.messages: list[dict[str, Any]] = []
         self.read: list[Any] = []  # what `state` has read: the talk up to the last question
@@ -138,8 +144,9 @@ class Chat:
 
     def ask(self, files: list[str], question: str) -> Iterator[tuple[str, str]]:
         """The answer to a question, about pictures if there are files or web addresses: pieces of
-        text, each a "thought", "said" or a "note" to the user. A ValueError or OSError says what
-        is wrong with the question; it is then not part of the conversation."""
+        text, each a "thought", "said" or a "note" to the user; after a "back" the whole answer
+        comes anew. A ValueError or OSError says what is wrong with the question; it is then not
+        part of the conversation."""
         from dotori import web
         from dotori.pictures import Picture
 
@@ -160,7 +167,7 @@ class Chat:
         yield from self.answer([*parts, {"type": "text", "text": question}] if parts else question)
 
     def answer(self, question: str | list[dict[str, Any]]) -> Iterator[tuple[str, str]]:
-        from dotori.lm import asked_in_chinese, asked_in_korean, chooser
+        from dotori.lm import asked_in_chinese, asked_in_korean, chooser, other_than
 
         self.messages.append({"role": "user", "content": question})
         try:
@@ -194,43 +201,93 @@ class Chat:
             )
             return
 
-        # A state cannot go back, and the thoughts of an answer are left out of the next prompt:
-        # so the answer goes on from a lent one.
         text = self.tokenizer.detokenizer
-        text.reset()
-        thinking, said, start = self.effort != "off", "", 0.0
-        dug, before = self.engine.spent, 0
-        how = settings.sampling(self.args, thinking)
-        floor = settings.floor(self.args, asked_in_korean(self.messages))
-        pick = chooser(*how, self.args.top_k, floor)
-        rules = [] if asked_in_chinese(self.messages) else [self.rule]
-        try:
-            with self.state.lend() as lent:
-                ids = whole[len(so_far) :]
-                most = min(self.args.max_tokens, room)
-                for token in self.engine.stream(ids, lent, most, pick, rules):
-                    self.count, self.size = self.count + 1, self.size + 1
-                    self.thoughts += thinking
-                    if self.count == 1:
-                        start, before = time.perf_counter(), dug["missing"]
-                    else:
-                        self.speed = (self.count - 1) / (time.perf_counter() - start)
-                        self.dug = (dug["missing"] - before) / (self.count - 1)
-                    text.add_token(token)
-                    new = text.last_segment
-                    if thinking and "</think>" in new:
-                        thought, _, new = new.partition("</think>")
-                        thinking = False
-                        yield "thought", thought
-                    if not thinking:
-                        new = new if said else new.lstrip("\n")  # which follow the thoughts
-                        said += new
-                    yield "thought" if thinking else "said", new
-                    if self.stop:
-                        break
+        thinking, said = False, ""
+
+        def pieces(tokens: Iterable[int]) -> Iterator[tuple[str, str]]:
+            nonlocal thinking, said
+            text.reset()
+            thinking, said, self.thoughts = self.effort != "off", "", 0
+            for token in tokens:
+                self.thoughts += thinking
+                text.add_token(token)
+                new = text.last_segment
+                if thinking and "</think>" in new:
+                    thought, _, new = new.partition("</think>")
+                    thinking = False
+                    yield "thought", thought
+                if not thinking:
+                    new = new if said else new.lstrip("\n")  # which follow the thoughts
+                    said += new
+                yield "thought" if thinking else "said", new
             text.finalize()
             said += "" if thinking else text.last_segment
             yield "thought" if thinking else "said", text.last_segment
+
+        how = settings.sampling(self.args, self.effort != "off")
+        floor = settings.floor(self.args, asked_in_korean(self.messages))
+        pick = chooser(*how, self.args.top_k, floor)
+        rules = [] if asked_in_chinese(self.messages) else [self.rule]
+        most = min(self.args.max_tokens, room)
+        watch, choice = self.args.repeats == "on", ""
+        made: list[int] = []  # the tokens of the answer
+        # behind which tokens it was written anew, and the words that led to a circle there
+        tried = defaultdict[tuple[int, ...], list[int]](list)
+
+        def write() -> Iterator[int]:
+            nonlocal watch, choice
+            ids, choice = [*whole[len(so_far) :], *made], ""
+            self.count, self.size = len(made), len(whole) + len(made)
+            self.repeats.reset()
+            for token in made:
+                self.repeats.add(token)
+                yield token
+            # A state cannot go back, and the thoughts of an answer are left out of the next
+            # prompt: so the answer goes on from a lent one.
+            with self.state.lend() as lent:
+                if made:
+                    self.engine.read_all(ids[:-1], lent, lambda: self.stop)
+                    if self.stop:
+                        return
+                    ids = ids[-1:]
+                other = other_than(tried[tuple(made)], len(ids))
+                new, start, dug, before = 0, 0.0, self.engine.spent, 0
+                for token in self.engine.stream(ids, lent, most - len(made), pick, [*rules, other]):
+                    new, self.count, self.size = new + 1, self.count + 1, self.size + 1
+                    if new == 1:
+                        start, before = time.perf_counter(), dug["missing"]
+                    else:
+                        self.speed = (new - 1) / (time.perf_counter() - start)
+                        self.dug = (dug["missing"] - before) / (new - 1)
+                    made.append(token)
+                    yield token
+                    if self.stop:
+                        return
+                    if watch and self.repeats.add(token):
+                        waited = time.perf_counter()
+                        choice = self.decide()
+                        if choice != "on":
+                            return
+                        watch, choice = False, ""
+                        start += time.perf_counter() - waited
+
+        furthest = 2 * most
+        try:
+            yield from pieces(write())
+            while choice:
+                begin = min(self.repeats.start, furthest // 2)
+                word = made[begin]
+                del made[begin:]
+                if choice == "end":  # the next answer is not to go on with what it repeated
+                    self.size = len(whole) + len(made)
+                    for _ in pieces(made):
+                        pass
+                    yield "note", "Ended: the answer repeated itself. That part is not remembered."
+                    break
+                tried[tuple(made)].append(word)
+                furthest = begin  # if it gets into a circle once more, go back twice as far
+                yield "back", ""
+                yield from pieces(write())
         finally:  # also when whoever reads this ends it
             self.size -= self.thoughts  # they are not part of the next prompt
             self.messages.append({"role": "assistant", "content": said.strip()})
@@ -248,11 +305,21 @@ def say(chat: Chat, files: list[str], question: str) -> None:
             raise KeyboardInterrupt
         chat.stop = True
 
+    def decide() -> str:
+        print(f"{PLAIN}\n\nThe answer seems to repeat itself. ", end="")
+        reply = input("[b]ack to before that and write anew, [g]o on, or [e]nd it? ")
+        return {"b": "back", "g": "on"}.get(reply.strip().lower()[:1], "end")
+
+    if sys.stdin.isatty() and sys.stdout.isatty():
+        chat.decide = decide
     last, before = "", signal.signal(signal.SIGINT, stop)
     try:
         for kind, new in chat.ask(files, question):
             if kind == "note":
                 print(f"{GREY}{new}{PLAIN}", file=sys.stderr)
+            elif kind == "back":
+                print(f"{PLAIN}\n\n{GREY}Once more:{PLAIN}\n")
+                last = ""
             elif new:
                 if kind != last:
                     print(GREY if kind == "thought" else f"{PLAIN}\n\n" if last else "", end="")

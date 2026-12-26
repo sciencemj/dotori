@@ -80,6 +80,21 @@ for token in engine.stream(ids):  # the likeliest words; `pick=` takes a sampler
 engine.close()
 ```
 
+An answer can get into repeating itself without end. `dotori.lm.Repeats` notices it, also in a loop of mlx-lm:
+
+```python
+from dotori.lm import Repeats, other_than
+
+repeats, said = Repeats(tokenizer.get_vocab()), []
+for token in engine.stream(ids):
+    said.append(token)
+    if repeats.add(token):  # may be wrong with tables or data of many equal lines
+        break  # repeats.start: how many tokens of `said` came before what it repeats
+```
+
+To write anew from there, call `engine.stream` with a new state, `[*ids, *said[:repeats.start]]` and
+`processors=[other_than([said[repeats.start]], len(ids) + repeats.start)]`: then it does not begin with the same word again.
+
 `Engine(folder, turbo=Turbo())`, with `from dotori.turbo import Turbo`, turns [turbo mode](#turbo-mode) on; from Python it is
 off otherwise. `dotori.pictures` shows at its top how a picture gets into `ids`.
 
@@ -119,6 +134,9 @@ for chunk in client.chat.completions.create(model="qwen4-35b-a3b", messages=ques
   chosen by chance now and then, so mostly in long answers. When you write Korean, words less likely than 10% are not
   chosen, unless all are. In long answers it cut such words from 8.9 to 1.8 in 1,000 tokens. `floor` in the settings
   changes the 10%; 0 turns it off.
+- **No endless repetition.** An answer that only repeats itself is ended, with `length` as its `finish_reason`. A
+  conversation asks you instead: write on anew from before it, let it go on, or end the answer. `repeats` in the settings
+  turns this off.
 - **One answer at a time.** Up to 8 more requests wait. A program that closes its connection stops its answer.
 - **Long conversations stay quick.** What was read of the last ones is kept, so only what is new is read. A conversation may
   have up to 64,000 tokens with the answer, which takes about 9 GB of memory in all; [`context`](#settings) changes that. An

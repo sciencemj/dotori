@@ -18,7 +18,7 @@ Image: Any = pytest.importorskip("PIL.Image")
 
 from test_engine import CONFIG, EXPERTS, HIDDEN, LAYERS, D, engine  # noqa: E402, F401
 
-from dotori import pictures  # noqa: E402
+from dotori import lm, pictures  # noqa: E402
 from dotori.cli import Chat  # noqa: E402
 from dotori.engine import Engine  # noqa: E402
 from dotori.pictures import Picture, Spot, place, positions, see  # noqa: E402
@@ -212,6 +212,7 @@ def test_the_terminal_goes_on_after_a_picture(seeing: Engine, tmp_path: Path):
     chat.args = SimpleNamespace(
         model="", context=90, max_tokens=2, temperature=0, top_p=None, top_k=20, floor=None
     )
+    chat.args.repeats, chat.repeats = "on", lm.Repeats({})
     chat.folder, chat.engine = tmp_path, seeing
     chat.tokenizer, chat.effort = Tokenizer(), "off"
     chat.messages, chat.read, chat.state = [], [], seeing.state()

@@ -601,6 +601,17 @@ def test_korean_gets_a_floor_unless_the_settings_name_one(
     assert floors == [0, 0.1, 0.1, 0.05, 0]
 
 
+def test_an_answer_that_only_repeats_itself_is_ended(client: Client):
+    for on in (True, False):
+        client.server.brain.args.repeats = "on" if on else "off"
+        client.engine.says("</think>" + "and so on, " * 100)
+        got = client.ask()
+        assert got["choices"][0]["finish_reason"] == ("length" if on else "stop")
+        assert (got["usage"]["completion_tokens"] < 400) == on
+    client.engine.says("</think>ok")
+    assert client.ask()["choices"][0]["finish_reason"] == "stop"
+
+
 def test_the_real_engine_goes_on_from_a_copy(tmp_path: Path):
     from test_engine import tiny
 
