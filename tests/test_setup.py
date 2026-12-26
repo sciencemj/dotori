@@ -51,7 +51,7 @@ def rows(screen: Setup) -> list[str]:
     return [str(option.prompt) for option in screen.list.options]
 
 
-def test_five_times_enter_takes_the_defaults(file: Path):
+def test_enter_alone_takes_the_defaults(file: Path):
     async def use(screen: Setup, press: Any) -> None:
         assert "The model" in say(screen, "#title") and "100 GB are free" in rows(screen)[0]
         await press("enter")
@@ -65,7 +65,11 @@ def test_five_times_enter_takes_the_defaults(file: Path):
         await press("enter")
         assert rows(screen)[1].startswith("low")
         await press("enter")
-        assert "Model folder download" in say(screen, "#about") and not file.exists()
+        assert "Turbo" in say(screen, "#title") and rows(screen)[0].startswith("Off")
+        await press("enter")
+        about = say(screen, "#about")
+        assert "Model folder download" in about and "Turbo mode off" in about
+        assert not file.exists()
         await press("enter")
 
     assert on_screen(use) == "start"
@@ -76,15 +80,23 @@ def test_what_was_chosen_is_saved_and_a_step_can_be_taken_back(file: Path):
     async def use(screen: Setup, press: Any) -> None:
         await press("enter", "down")
         assert "about 5.7 GB" in say(screen, "#store")  # already before it is chosen
-        await press("enter", "up", "enter", "down", "enter")
+        await press("enter", "up", "enter", "down", "enter", "down", "enter")
         about = say(screen, "#about")
         assert "3.0 GB" in about and "16,000 tokens" in about and "Thinking xhigh" in about
-        await press("escape")
+        assert "Turbo mode on" in about
+        await press("escape", "escape")
         assert "Thinking" in say(screen, "#title") and screen.list.highlighted == 3
-        await press("up", "up", "enter", "down", "enter")
+        await press("up", "up", "enter")
+        assert screen.list.highlighted == 1  # as it was chosen
+        await press("enter", "down", "enter")
 
     assert on_screen(use) == "saved"
-    assert json.loads(file.read_text()) == {"pool_gb": 3.0, "context": 16000, "think": "low"}
+    assert json.loads(file.read_text()) == {
+        "pool_gb": 3.0,
+        "context": 16000,
+        "think": "low",
+        "turbo": "on",
+    }
 
 
 def test_a_folder_can_be_dropped_and_must_hold_the_model(file: Path, tmp_path: Path):
@@ -141,7 +153,7 @@ def test_a_small_mac_is_offered_less_and_own_values_stay(
     async def own(screen: Setup, press: Any) -> None:
         await press("enter")
         assert screen.list.highlighted == 0 and "As it is now: 6.0 GB" in rows(screen)[0]
-        await press("enter", "enter", "enter", "enter")
+        await press("enter", "enter", "enter", "enter", "enter")
 
     assert on_screen(own) == "start"
     assert json.loads(file.read_text()) == {"pool_gb": 6.0, "top_k": 5}
@@ -150,7 +162,7 @@ def test_a_small_mac_is_offered_less_and_own_values_stay(
 @pytest.mark.parametrize("size", [(80, 24), (60, 24), (140, 50)])
 def test_every_step_fits(size: tuple[int, int]):
     async def use(screen: Setup, press: Any) -> None:
-        for step in range(5):
+        for step in range(len(screens.STEPS)):
             assert screen.query_one("#store").size.height >= (5 if step else 1)
             for part in ("#title", "#about", "#list", "#store", "#keys"):
                 region = screen.query_one(part).region

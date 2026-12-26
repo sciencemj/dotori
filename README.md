@@ -24,8 +24,8 @@ uvx dotori
 ```
 
 The first start asks a few things step by step: whether to download the model (34 GB, into `~/.cache/huggingface`) or use a
-folder you have, how much memory it may take, how long a conversation may get, and how long it thinks. After that it is
-ready in a few seconds.
+folder you have, how much memory it may take, how long a conversation may get, how long it thinks, and whether to use
+[turbo mode](#turbo-mode). After that it is ready in a few seconds.
 
 ```bash
 dotori "Why is the sky blue?"     # one question
