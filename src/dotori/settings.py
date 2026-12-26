@@ -114,6 +114,13 @@ GROUPS = {
     },
     "Answers": {
         "think": Setting("high", "Thinking", "how long to think before an answer", THINK),
+        "keep_thoughts": Setting(
+            "on",
+            "Remember thoughts",
+            "in a conversation: the model sees what it thought before its earlier answers, as Qwen "
+            "recommends. That fills the conversation sooner; the oldest are then left out first",
+            ("on", "off"),
+        ),
     },
     "Server": {
         "host": Setting(

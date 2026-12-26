@@ -31,7 +31,7 @@ from textual.widget import Widget
 from textual.widgets import Collapsible, Input, Markdown, OptionList, Static, TextArea
 from textual.widgets.option_list import Option
 
-from dotori import settings
+from dotori import history, settings
 from dotori.acorn import ACORN, COLOURS, FREE, INK, NEXT, NOW, PIXELS, SOFT, SOIL
 from dotori.drawing import Drawing, Parts
 
@@ -349,7 +349,18 @@ STEPS = {
 LENGTHS = {16000: "a long chat", 64000: "about 120 pages", 128000: "about 250 pages"}
 TURBO = "turbo", *settings.GROUPS["Turbo mode in detail"]
 # need no new start
-LIVE = "think", "context", "max_tokens", "temperature", "top_p", "top_k", "floor", "repeats", *TURBO
+LIVE = (
+    "think",
+    "keep_thoughts",
+    "context",
+    "max_tokens",
+    "temperature",
+    "top_p",
+    "top_k",
+    "floor",
+    "repeats",
+    *TURBO,
+)
 EFFORTS = {
     "off": "answers at once",
     "low": "a short thought first",
@@ -658,15 +669,23 @@ class Sketch(Vertical):
 
 
 class Choice(OptionList):
-    """What to do with an answer that repeats itself."""
+    """A question to the user in the conversation. `pick` gets the name of what they choose."""
 
-    def __init__(self) -> None:
+    def __init__(self, title: str, options: dict[str, str], pick: Callable[[str], Any]) -> None:
         super().__init__(
-            Option("Go back to before that and write on anew", "back"),
-            Option("Let it go on, it is meant to be so", "on"),
-            Option("End the answer here", "end"),
+            *(
+                Option(Text(text, no_wrap=True, overflow="ellipsis"), name)
+                for name, text in options.items()
+            )
         )
-        self.border_title = "The answer seems to repeat itself (⏎ choose)"
+        self.border_title, self.pick = title, pick
+
+
+REPEATS = {
+    "back": "Go back to before that and write on anew",
+    "on": "Let it go on, it is meant to be so",
+    "end": "End the answer here",
+}
 
 
 class Talk(Burrow[None]):
@@ -694,7 +713,7 @@ class Talk(Burrow[None]):
     Markdown {{ background: {SOIL}; padding: 0; margin: 0; }}
     Sketch {{ height: auto; }}
     Choice, Choice:focus {{
-        height: auto; margin: 0 0 1 0; border: round {ACORN}; background: {SOIL};
+        height: auto; max-height: 12; margin: 0 0 1 0; border: round {ACORN}; background: {SOIL};
         border-title-color: {LIGHT};
     }}
     Canvas {{ height: 0; margin: 0 0 1 0; }}
@@ -731,7 +750,7 @@ class Talk(Burrow[None]):
                 yield Static(acorn(), id="acorn")
                 yield Static(id="words")
         yield Question(
-            placeholder="Ask, or: /picture FILE question  /think high  /turbo on  /settings  /exit"
+            placeholder="Ask, or: /continue /clear /picture FILE text /think /turbo /settings /exit"
         )
         yield Static(id="ground")
         yield Static("⏎ send   ^J new line   esc stop   ↑ last question   ^D quit", id="hints")
@@ -802,6 +821,16 @@ class Talk(Burrow[None]):
         if turbo_mode(self.chat.engine) == before:  # `look` tells what is new
             yield "note", before
 
+    def ask(self, text: str) -> Iterator[tuple[str, str]]:
+        from dotori.cli import dropped
+
+        yield from self.chat.ask(*dropped(text))
+        self.chat.save()
+
+    def resume(self, file: Path) -> Iterator[tuple[str, str]]:
+        self.chat.resume(file)
+        yield "resumed", ""
+
     def adopt(self, new: dict[str, Any]) -> None:
         if self.chat:
             vars(self.args).update(new)
@@ -839,9 +868,15 @@ class Talk(Burrow[None]):
             return self.open_settings()
         if not text or self.busy:  # what is written stays there
             return
-        from dotori.cli import dropped, value_of
+        from dotori.cli import value_of
 
         self.question.sent()
+        await self.chosen()
+        if text == "/clear":
+            self.thread.submit(lambda: self.chat and self.chat.clear())
+            return await self.empty()
+        if text == "/continue":
+            return await self.offer()
         self.busy, self.said, self.thought, self.kind = True, "", "", ""
         self.parts, self.answer, self.sketch = Parts(), None, None
         self.asked = f"> {text}\n\n"
@@ -854,7 +889,7 @@ class Talk(Burrow[None]):
         elif (turbo := value_of("/turbo", text)) is not None:
             self.thread.submit(self.work, lambda: self.switch(turbo))
         else:
-            self.thread.submit(self.work, lambda: self.chat.ask(*dropped(text)))
+            self.thread.submit(self.work, lambda: self.ask(text))
 
     async def look(self) -> None:
         from dotori.cli import turbo_mode
@@ -878,9 +913,14 @@ class Talk(Burrow[None]):
                 self.record[-1] += f"{text}\n\n"
                 await self.log_.mount(Static(Text(text), classes="note"), before=self.wait)
             elif kind == "choice":
-                await self.log_.mount(choice := Choice(), before=self.wait)
+                title = "The answer seems to repeat itself (⏎ choose)"
+                await self.log_.mount(
+                    choice := Choice(title, REPEATS, self.choice.put), before=self.wait
+                )
                 if not self.question.text:  # else the user is writing; tab leads there too
                     choice.focus()
+            elif kind == "resumed":
+                await self.show()
             elif kind == "back":
                 await self.back()
             elif kind == "end":
@@ -898,8 +938,50 @@ class Talk(Burrow[None]):
 
     async def on_option_list_option_selected(self, event: OptionList.OptionSelected) -> None:
         if isinstance(event.option_list, Choice):
-            self.choice.put(str(event.option_id))
             await self.chosen()
+            if done := event.option_list.pick(str(event.option_id)):
+                await done
+
+    async def empty(self) -> None:
+        """For another conversation."""
+        await self.log_.remove_children([w for w in self.log_.children if w.id != "hello"])
+
+    async def offer(self) -> None:
+        """The conversations on the disk, to go on with one."""
+        before = {str(file): text for file, text in history.latest(self.chat and self.chat.file)}
+        if not before:
+            return await self.log_.mount(
+                Static("There is no earlier conversation.", classes="note")
+            )
+
+        async def pick(file: str) -> None:
+            self.busy, self.kind, self.wait = True, "", Static(classes="quiet")
+            await self.log_.mount(self.wait)
+            self.thread.submit(self.work, lambda: self.resume(Path(file)))
+
+        title = "Go on with (⏎ choose, esc leave)"
+        await self.log_.mount(choice := Choice(title, before, pick))
+        self.log_.anchor()
+        choice.focus()
+
+    async def show(self) -> None:
+        """All of a conversation that came from the disk."""
+        await self.empty()
+        self.wait = Static(classes="quiet")
+        await self.log_.mount(self.wait)
+        for m in self.chat.messages:
+            text = history.text(m)
+            if m["role"] == "user":
+                self.record.append(f"> {text}\n\n")
+                await self.log_.mount(Static(Text(text), classes="you"), before=self.wait)
+                continue
+            if thought := m.get("reasoning_content"):
+                box = Collapsible(Static(Text(thought)), title="Thinking", collapsed=True)
+                await self.log_.mount(box, before=self.wait)
+            self.record[-1] += f"{text}\n\n"
+            self.parts, self.answer, self.sketch = Parts(), None, None
+            await self.say(text, end=True)
+        self.log_.anchor()
 
     async def chosen(self) -> None:
         if gone := self.query(Choice):
@@ -1003,13 +1085,16 @@ class Talk(Burrow[None]):
             roll = self.ticks // 4 % 4
             self.wait.update(Text.assemble(f"{what} {'· ' * roll}", SMALL, " ·" * (3 - roll)))
 
-    def action_stop(self) -> None:
-        if self.chat and self.busy:
+    async def action_stop(self) -> None:
+        if not self.busy:
+            await self.chosen()
+        elif self.chat:
             self.chat.stop = True
 
     def action_help_quit(self) -> None:
         """Ctrl-C with nothing selected that it could copy."""
-        self.action_stop()
+        if self.chat and self.busy:
+            self.chat.stop = True
 
     def talk(self) -> None:
         """Runs it, and leaves the conversation in the terminal."""

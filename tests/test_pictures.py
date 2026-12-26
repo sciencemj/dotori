@@ -212,6 +212,7 @@ def test_the_terminal_goes_on_after_a_picture(seeing: Engine, tmp_path: Path):
     chat.args = SimpleNamespace(
         model="", context=90, max_tokens=2, temperature=0, top_p=None, top_k=20, floor=None
     )
+    chat.args.keep_thoughts, chat.file = "on", tmp_path / "a.json"
     chat.args.repeats, chat.repeats = "on", lm.Repeats({})
     chat.folder, chat.engine = tmp_path, seeing
     chat.tokenizer, chat.effort = Tokenizer(), "off"

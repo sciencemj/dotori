@@ -14,12 +14,14 @@ from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
+import numpy as np
 import pytest
 from textual.widgets import Collapsible, Markdown, Static
 
-from dotori import cli, screens
+from dotori import cli, history, screens
 from dotori.acorn import ACORN, NOW
 from dotori.lm import Repeats
+from dotori.pictures import Picture
 from dotori.screens import Canvas, Settings, Sketch, Talk, ground
 
 
@@ -92,18 +94,22 @@ class Chat(cli.Chat):
             top_k=20,
             floor=None,
             repeats="on",
+            keep_thoughts="off",
         )
         self.engine, self.tokenizer = Engine(answers), SimpleNamespace(detokenizer=Words())
         self.repeats: Any = Repeats({"</think>": "</think>"})  # type: ignore[dict-item]
         self.rule, self.messages, self.read, self.stop = None, [], [], False
-        self.state = self.engine.state()
+        self.state, self.file = self.engine.state(), history.new()
         self.size = self.unread = self.count = self.thoughts = 0
         self.speed = self.dug = 0.0
         self.think(think)
 
     def tokens(self, ask: bool) -> Any:
         """A letter is a token."""
-        text = self.effort + "".join(f"<{m['role'][0]}>{m['content']}" for m in self.messages)
+        text = self.effort
+        for m in self.messages:
+            thought = m.get("reasoning_content", "") if self.args.keep_thoughts == "on" else ""
+            text += f"<{m['role'][0]}>" + (f"{thought}|" if thought else "") + m["content"]
         return text + "<a>" * ask
 
 
@@ -135,7 +141,7 @@ def test_the_thoughts_are_kept_apart_and_not_in_the_next_question():
         ("said", "Yes"),
         ("said", " it is."),
     ]
-    assert chat.messages[-1] == {"role": "assistant", "content": "Yes it is."}
+    assert chat.messages[-1]["content"] == "Yes it is."
     assert (chat.count, chat.thoughts, chat.dug) == (
         5,
         3,
@@ -149,6 +155,89 @@ def test_the_thoughts_are_kept_apart_and_not_in_the_next_question():
     chat.engine.answers = iter(["Fine."])
     assert list(chat.ask([], "Well?"))[0] == ("said", "Fine.")
     assert chat.engine.read[-1] == len("off<u>Is it?<a>Yes it is.<u>Sure?<a><u>Well?")  # all
+
+
+def test_the_model_sees_its_earlier_thoughts_until_there_is_no_room():
+    chat = Chat("Hm,_ easy._</think>_Yes.", "So_</think>_No.", "Ah_</think>_Maybe.", context=200)
+    chat.args.keep_thoughts = "on"
+    list(chat.ask([], "Is it?"))
+    assert chat.messages[-1] == {
+        "role": "assistant",
+        "content": "Yes.",
+        "reasoning_content": "Hm, easy.",
+    }
+    assert chat.size == len("low<u>Is it?<a>") + chat.count
+    list(chat.ask([], "Sure?"))
+    assert chat.engine.read[-1] == len("<a>Hm, easy.|Yes.<u>Sure?")
+    list(chat.ask([], "x" * 100))  # less than the 50 of an answer would be left
+    assert [m.get("reasoning_content") for m in chat.messages[1::2]] == [None, None, "Ah"]
+    assert chat.engine.read[-1] == len("low<u>Is it?<a>Yes.<u>Sure?<a>No.<u>") + 100  # all anew
+
+
+def test_what_repeated_is_not_among_the_thoughts_either():
+    chat = Chat(f"Well{LOOP}", think="low", most=1000, context=9000)
+    decided(chat, "end")
+    assert chat.messages[-1] == {"role": "assistant", "content": "", "reasoning_content": "Well"}
+
+
+def test_a_new_conversation_and_back_to_the_one_before(conversations: Path):
+    svg = "Here:\n\n```svg\n<svg viewBox='0 0 9 9'></svg>\n```\n"
+    chat = Chat("Hm_</think>_Yes", f"So_</think>_{svg}", "Red", "Blue", think="low")
+
+    async def use(screen: Talk, pilot: Any) -> None:
+        async def command(text: str) -> None:
+            screen.question.insert(text)
+            await pilot.press("enter")
+            await pilot.pause()
+
+        await command("/continue")
+        assert "no earlier" in say(screen, ".note")
+        await ask(screen, pilot, "Is it [so]?")
+        await ask(screen, pilot, "Draw")
+        first = chat.file
+        await command("/clear")
+        await until(lambda: chat.file != first)
+        assert not chat.messages and not screen.query(".you") and not screen.query(Markdown)
+        assert screen.query("#hello")
+        await ask(screen, pilot, "A colour?")
+        assert chat.engine.read[-1] == len("low<u>A colour?")
+
+        await command("/continue")
+        (choice,) = screen.query(screens.Choice)
+        assert choice.option_count == 1 and "Is it [so]?" in str(
+            choice.get_option_at_index(0).prompt
+        )
+        await pilot.press("escape")
+        await pilot.pause()
+        assert not screen.query(screens.Choice) and len(screen.query(".you")) == 1
+        await command("/continue")
+        await pilot.press("enter")
+        await until(lambda: chat.file == first and not screen.busy)
+        assert [str(w.render()) for w in screen.query(".you").results(Static)] == [
+            "Is it [so]?",
+            "Draw",
+        ]
+        assert screen.query_one(Markdown).source == "Yes" or len(screen.query(Markdown)) > 1
+        assert len(screen.query(Sketch)) == 1 and screen.focused is screen.question
+        assert chat.messages[1]["reasoning_content"] == "Hm"
+        await ask(screen, pilot, "And now?")
+        assert len(history.load(first)) == 6
+
+    on_screen(lambda: chat, use)
+    files = list(conversations.iterdir())
+    assert len(files) == 2 and {f.stat().st_mode & 0o777 for f in files} == {0o600}
+
+
+def test_a_broken_file_does_not_hide_the_other_conversations(conversations: Path):
+    pixels = np.arange(12, dtype=np.uint8).reshape(2, 2, 3)
+    parts = [{"type": "image", "picture": Picture("k", pixels)}, {"type": "text", "text": "What?"}]
+    history.save(history.new(), [{"role": "user", "content": parts}])
+    (conversations / "a.json").write_text("{")
+    (conversations / "b.json").write_text('[{"role": "user"}]')
+    ((file, text),) = history.latest()
+    assert text.endswith("  [picture] What?") and history.latest(but=file) == []
+    picture = history.load(file)[0]["content"][0]["picture"]
+    assert picture.key == "k" and (picture.pixels == pixels).all()
 
 
 LOOP = "_and_ so_ on" * 200
@@ -355,6 +444,8 @@ def test_a_script_can_ask_a_question_a_line(
 
     lines = iter(
         [
+            "/continue",
+            "/clear",
             "Hi",
             "",
             "/think off",
@@ -387,6 +478,7 @@ def test_a_script_can_ask_a_question_a_line(
     assert asked == [("low", "Hi"), ("off", "Why?"), ("xhigh", "/th?")] and len(chats) == 1
     out, told = capsys.readouterr()
     assert told == "turbo mode on\n"
+    assert "on the screen only" in out and "A new conversation." in out
     assert out.count("Thinking: off") == 2 and out.count("Thinking: xhigh") == 1
     assert "must be one of: off, low, high, xhigh" in out
     assert out.count("turbo mode off") == 2 and "must be one of: on, off" in out

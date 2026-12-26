@@ -42,6 +42,13 @@ model fold away once it answers. The line at the bottom is what the engine does 
 as high as it has experts in memory, and bright where one was just fetched from the SSD. Given a question, or in a pipe,
 dotori only prints text.
 
+`/clear` starts a new conversation, and `/continue` lists the last 20 to go on with one, also after dotori was closed.
+Conversations are kept on your Mac in `~/.local/state/dotori/conversations`, one file each that only you can read. dotori does
+not delete them; delete those you do not want to keep. A single question and scripts leave none.
+
+The model sees what it thought before its earlier answers, as Qwen recommends. That fills a conversation sooner. When the
+room gets short, the oldest thoughts are left out first; `keep_thoughts` set to `off` leaves out all of them.
+
 In a conversation `/think high` changes how long it thinks from the next answer on, and `/think` shows it. After such a
 change the next question reads the whole conversation again. `/turbo on` and `/turbo off` switch [turbo mode](#turbo-mode)
 for this conversation, and `/turbo` shows it. `/settings` opens the settings and Esc goes back to the
