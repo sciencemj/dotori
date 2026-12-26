@@ -22,7 +22,7 @@ from typing import Any
 from urllib.parse import urlsplit
 
 from dotori import web
-from dotori.settings import THINK, sampling
+from dotori.settings import THINK, floor, sampling
 
 MODEL = "qwen4-35b-a3b"
 LARGEST = 16 << 20  # bytes of a request
@@ -317,6 +317,7 @@ class Job:
     processors: list[Any]
     out: queue.SimpleQueue[int | Exception | None] = field(default_factory=queue.SimpleQueue)
     gone: threading.Event = field(default_factory=threading.Event)  # nobody waits for it any more
+    repeated: bool = False  # it ended because it only repeated itself
     known: int = 0  # tokens of the prompt that had been read before
     speed: float = 0
 
@@ -333,13 +334,14 @@ class Brain:
         get_sight: Callable[[], None] = lambda: None,
     ):
         """`get_sight` is called when pictures come: it gets the weights they need."""
-        from dotori.lm import no_stray_chinese
+        from dotori.lm import Repeats, no_stray_chinese
 
         self.thread = ThreadPoolExecutor(1)
         self.engine = self.thread.submit(engine).result()
         self.tokenizer, self.args, self.get_sight = tokenizer, args, get_sight
         self.tokenizer_lock = threading.Lock()  # it is not made for several threads
-        self.rule = no_stray_chinese(tokenizer.get_vocab())
+        vocab = tokenizer.get_vocab()
+        self.rule, self.repeats = no_stray_chinese(vocab), Repeats(vocab)
         self.kept: dict[tuple[Any, ...], Any] = {}  # tokens: the state after them, last used last
         self.closing = False
 
@@ -350,9 +352,7 @@ class Brain:
 
     def job(self, body: Any) -> Job:
         """What to do for a request, or a Refusal."""
-        from mlx_lm.sample_utils import make_sampler
-
-        from dotori.lm import asked_in_chinese
+        from dotori.lm import asked_in_chinese, asked_in_korean, chooser
         from dotori.pictures import place
 
         args, tokenizer = self.args, self.tokenizer
@@ -413,10 +413,11 @@ class Brain:
         if not short or len(ids) >= args.context:
             size = f"{len(ids)} tokens" if short else f"{len(text)} letters"
             raise too_long(size, args.context)
+        least = floor(args, asked_in_korean(messages))
         return Job(
             ids,
             min(args.max_tokens, args.context - len(ids), *limits),
-            make_sampler(temperature if top_p else 0, top_p, top_k=args.top_k),
+            chooser(temperature if top_p else 0, top_p, args.top_k, least),
             effort != "off",
             forced,
             Split(
@@ -435,6 +436,7 @@ class Brain:
         try:
             state = self.read(job)
             count, start = 0, time.perf_counter()
+            self.repeats.reset()
             with state.lend() as lent, closing(self.say(job, lent)) as tokens:
                 for token in tokens:
                     count += 1
@@ -443,6 +445,9 @@ class Brain:
                     else:
                         job.speed = (count - 1) / (time.perf_counter() - start)
                     job.out.put(token)
+                    if self.args.repeats == "on" and self.repeats.add(token):
+                        job.repeated = True
+                        break
         except Exception as error:
             self.kept.clear()  # the keys and values it was lent may be broken too
             job.out.put(error)
@@ -635,7 +640,7 @@ class Handler(BaseHTTPRequestHandler):
 
         def end() -> tuple[str, dict[str, Any]]:
             finish = "tool_calls" if split.calls else "stop"
-            if said >= job.limit and not split.done:
+            if (said >= job.limit or job.repeated) and not split.done:
                 finish = "length"
             return finish, {
                 "prompt_tokens": len(job.ids),
@@ -730,8 +735,9 @@ def serve(args: Any) -> None:
     """Runs until Ctrl-C."""
     from mlx_lm.utils import load_tokenizer
 
-    from dotori.cli import get_sight, model_folder
+    from dotori.cli import get_sight, model_folder, turbo_mode
     from dotori.engine import Engine
+    from dotori.turbo import turbo
 
     if not ip_address(args.host).is_loopback and not args.api_key:
         sys.exit("Other machines could use this server: set an api_key first, or host 127.0.0.1.")
@@ -748,11 +754,15 @@ def serve(args: Any) -> None:
             fast_gpu=args.fast_gpu == "on",
             kv_bits=int(args.kv_bits),
             draft=args.draft == "on",
+            turbo=turbo(args),
+            matrices=args.matrices,
         ),
         load_tokenizer(folder),
         args,
         lambda: get_sight(args, folder),
     )
+    if server.brain.engine.turbo:
+        print(turbo_mode(server.brain.engine), flush=True)
     key = "your API key" if args.api_key else "any API key"
     print(f"Ready: base URL http://{args.host}:{args.port}/v1, {key}. Ctrl-C ends.", flush=True)
     try:

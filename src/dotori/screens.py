@@ -1,6 +1,7 @@
 """The full-screen part. dotori is Korean for acorn: the experts of the model are the acorns, buried
 on the SSD, and memory is the store for those used last."""
 
+import asyncio
 import math
 import os
 import shutil
@@ -10,22 +11,29 @@ from collections import Counter
 from collections.abc import Callable, Collection, Iterable, Iterator
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
-from queue import SimpleQueue
+from queue import Empty, SimpleQueue
 from typing import Any
 
+import numpy as np
+from rich.color import Color
+from rich.segment import Segment
+from rich.style import Style
 from rich.text import Text
 from textual import events
 from textual.app import App, ComposeResult
 from textual.binding import Binding
-from textual.containers import Container, VerticalScroll
+from textual.containers import Container, Vertical, VerticalScroll
 from textual.message import Message
 from textual.screen import Screen
+from textual.strip import Strip
 from textual.theme import Theme
+from textual.widget import Widget
 from textual.widgets import Collapsible, Input, Markdown, OptionList, Static, TextArea
 from textual.widgets.option_list import Option
 
-from dotori import settings
+from dotori import history, settings
 from dotori.acorn import ACORN, COLOURS, FREE, INK, NEXT, NOW, PIXELS, SOFT, SOIL
+from dotori.drawing import Drawing, Parts, page
 
 LIGHT = COLOURS["h"]
 SMALL = "▀", f"{COLOURS['c']} on {COLOURS['n']}"  # an acorn of one letter; the emoji is a chestnut
@@ -160,7 +168,7 @@ class Settings(Told, Screen[None]):
         super().__init__()
         self.live, self.leave = live, "q back" if live else "q quit"
         self.values, wrong = settings.load()
-        self.folded = {"Server", "Advanced"}
+        self.folded = set(settings.FOLDED)
         self.warning = (
             f"The file: {'; '.join(wrong)}. The next change replaces it." if wrong else ""
         )
@@ -193,7 +201,7 @@ class Settings(Told, Screen[None]):
     def row(self, name: str) -> Text:
         s, value = settings.SETTINGS[name], self.values[name]
         text = settings.shown(name, value)
-        if name == "model" and value:
+        if name in ("model", "matrices") and value:
             text = Path(value).name
         row = Text(no_wrap=True, overflow="ellipsis")
         row.append("• ", LIGHT if value != s.default else FREE)
@@ -203,7 +211,7 @@ class Settings(Told, Screen[None]):
         rows: list[Option] = []
         for group, names in settings.GROUPS.items():
             changed = sum(self.values[n] != s.default for n, s in names.items())
-            if group in ("Server", "Advanced"):
+            if group in settings.FOLDED:
                 sign = "▸" if group in self.folded else "▾"
                 more = f"{len(names)} settings" + (f", {changed} changed" if changed else "")
                 rows.append(Option(Text(f"{sign} {group:22}{more}", LIGHT), id=group))
@@ -232,7 +240,7 @@ class Settings(Told, Screen[None]):
             return
         s = settings.SETTINGS[name]
         text = Text.assemble((s.label, "bold"), f"\n\n{s.about[0].upper()}{s.about[1:]}.\n")
-        if name == "model" and self.values[name]:
+        if name in ("model", "matrices") and self.values[name]:
             text.append(f"\nNow {self.values[name]}")
         if s.choices:
             text.append(f"\nOne of {', '.join(s.choices)}")
@@ -329,7 +337,7 @@ class SettingsApp(Burrow[None]):
 LOOKS = 15  # a second, at what the model has done
 SPARING = 3.0  # GB for experts: 1.5 GB less in all, answers were 12 to 16% slower than with 4.5
 STEPS = {
-    "The model": "The model takes 32 GB. Most of that are its 10,240 experts, the acorns: they "
+    "The model": "The model takes 34 GB. Most of that are its 10,240 experts, the acorns: they "
     "stay buried on the SSD, and only those that are needed are dug up.",
     "Memory": "The experts used last stay in memory, the store. The larger it is, the less has to "
     "be dug up again. In brackets: what all of dotori takes.",
@@ -339,7 +347,20 @@ STEPS = {
     "All set": "\n\n`dotori settings` changes this later. `dotori serve` is for other programs.",
 }
 LENGTHS = {16000: "a long chat", 64000: "about 120 pages", 128000: "about 250 pages"}
-LIVE = "think", "context", "max_tokens", "temperature", "top_p", "top_k"  # need no new start
+TURBO = "turbo", *settings.GROUPS["Turbo mode in detail"]
+# need no new start
+LIVE = (
+    "think",
+    "keep_thoughts",
+    "context",
+    "max_tokens",
+    "temperature",
+    "top_p",
+    "top_k",
+    "floor",
+    "repeats",
+    *TURBO,
+)
 EFFORTS = {
     "off": "answers at once",
     "low": "a short thought first",
@@ -417,8 +438,8 @@ class Setup(Burrow[str]):
             get = f"Download it, once ({free:.0f} GB are free on this disk)"
             if downloaded():
                 get = "Use the one that was downloaded before"
-            elif free < 33:
-                get = f"Download it: needs 33 GB, but only {free:.0f} GB are free on this disk"
+            elif free < 35:
+                get = f"Download it: needs 35 GB, but only {free:.0f} GB are free on this disk"
             keep = {f"Use {v['model']}": {"model": v["model"]}} if v["model"] else {}
             way: dict[str, Any] | str = "full" if get.startswith("Download it:") else {"model": ""}
             return {**keep, get: way, "It is on this Mac: name the folder": "type"}
@@ -592,6 +613,76 @@ def ground(held: list[tuple[int, int]], new: set[tuple[int, int]], layers: int =
     return text
 
 
+class Canvas(Widget):
+    """A picture of letters that hold two pixels each, one above the other."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.strips: list[Strip] = []
+
+    def show(self, pixels: np.ndarray) -> None:
+        wide = pixels.shape[1]
+        self.strips = []
+        for above, below in zip(pixels[::2].tolist(), pixels[1::2].tolist(), strict=True):
+            line = [
+                Segment("▀", Style(color=Color.from_rgb(*a), bgcolor=Color.from_rgb(*b)))
+                for a, b in zip(above, below, strict=True)
+            ]
+            self.strips.append(Strip(line, wide).simplify())
+        self.styles.width, self.styles.height = wide, len(self.strips)
+        self.refresh()
+
+    def render_line(self, y: int) -> Strip:
+        return self.strips[y] if y < len(self.strips) else Strip.blank(self.size.width)
+
+
+class Sketch(Vertical):
+    """A drawing of the model while it writes it: the picture, and the code below it."""
+
+    EVERY = 0.2  # seconds
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.drawing, self.code, self.painted = Drawing(), "", 0.0
+        self.canvas, self.lines = Canvas(), Static()
+        self.box = Collapsible(self.lines, title="Drawing", collapsed=False)
+
+    def compose(self) -> ComposeResult:
+        yield self.canvas
+        yield self.box
+
+    async def write(self, new: str, room: tuple[int, int], end: bool = False) -> None:
+        """`room`: letters and lines that the picture may take."""
+        self.code += new
+        self.drawing.feed(new)
+        # while it is written only the end of it, not to push the picture away
+        self.lines.update(Text(self.code if end else "\n".join(self.code[-600:].splitlines()[-4:])))
+        if end or time.monotonic() - self.painted > self.EVERY:
+            columns, rows = room
+            pixels = await asyncio.to_thread(self.drawing.paint, columns, 2 * rows)
+            self.painted = time.monotonic()
+            if pixels is not None:
+                self.canvas.show(pixels)
+        if end:
+            self.box.title = f"SVG, {len(self.code):,} letters (/open: in the browser)"
+            self.box.collapsed = bool(self.canvas.strips)
+
+
+class Choice(OptionList):
+    """A question to the user in the conversation. `pick` gets the name of what they choose."""
+
+    def __init__(self, title: str, options: dict[str, str], pick: Callable[[str], Any]) -> None:
+        super().__init__(*(Option(Text(text), name) for name, text in options.items()))
+        self.border_title, self.pick = title, pick
+
+
+REPEATS = {
+    "back": "Go back to before that and write on anew",
+    "on": "Let it go on, it is meant to be so",
+    "end": "End the answer here",
+}
+
+
 class Talk(Burrow[None]):
     """A conversation. The model works in a thread of its own, which says in `news` what it has
     done; the screen looks there a few times a second, so that it does not hold up the model."""
@@ -615,9 +706,16 @@ class Talk(Burrow[None]):
     CollapsibleTitle:hover, CollapsibleTitle:focus {{ background: {FREE}; color: {INK}; }}
     Collapsible Contents {{ padding: 0 0 0 2; color: {SOFT}; }}
     Markdown {{ background: {SOIL}; padding: 0; margin: 0; }}
+    Sketch {{ height: auto; }}
+    Choice, Choice:focus {{
+        height: auto; max-height: 12; margin: 0 0 1 0; border: round {ACORN}; background: {SOIL};
+        border-title-color: {LIGHT};
+    }}
+    Canvas {{ height: 0; margin: 0 0 1 0; }}
     Question, Question:focus {{
         height: auto; max-height: 8; margin: 0 1; padding: 0 1;
         border: round {ACORN}; background: {SOIL}; background-tint: {SOIL} 0%;
+        border-title-color: {SOIL}; border-title-background: {LIGHT}; border-title-style: bold;
     }}
     #ground {{ height: 1; padding: 0 2; }}
     #hints {{ height: 1; padding: 0 2; color: {SOFT}; }}
@@ -630,9 +728,13 @@ class Talk(Burrow[None]):
         self.thread = ThreadPoolExecutor(1)
         self.news: SimpleQueue[tuple[str, str]] = SimpleQueue()
         self.failed: BaseException | None = None
+        self.choice: SimpleQueue[str] = SimpleQueue()  # of the user, for `decide`
         self.record: list[str] = []  # what stays in the terminal afterwards
         self.busy = False  # with an answer
+        self.answer: Markdown | None = None  # its text since the last drawing
+        self.sketch: Sketch | None = None  # the drawing it is at
         self.held: set[tuple[int, int]] = set()
+        self.turbo = "turbo mode off"  # what was said of it last
         self.ticks = 0
         self.drawn = 0.0, 0.0  # when something new was drawn, and what this thread had worked
 
@@ -643,7 +745,7 @@ class Talk(Burrow[None]):
                 yield Static(acorn(), id="acorn")
                 yield Static(id="words")
         yield Question(
-            placeholder="Ask something, or: /picture FILE question  /think high  /settings  /exit"
+            placeholder="Ask, or: /continue /clear /picture FILE text /think /turbo /settings /exit"
         )
         yield Static(id="ground")
         yield Static("⏎ send   ^J new line   esc stop   ↑ last question   ^D quit", id="hints")
@@ -671,6 +773,7 @@ class Talk(Burrow[None]):
     def open(self) -> None:
         try:
             self.chat = self.make()
+            self.chat.decide = self.decide
         except BaseException as error:
             self.failed = error
             self.news.put(("failed", ""))
@@ -688,15 +791,47 @@ class Talk(Burrow[None]):
             self.news.put(("failed", ""))
         self.news.put(("end", ""))
 
+    def decide(self) -> str:
+        """Asks the user about an answer that repeats itself, and waits."""
+        self.choice = SimpleQueue()
+        self.news.put(("choice", ""))
+        while not self.chat.stop:
+            try:
+                return self.choice.get(timeout=0.1)
+            except Empty:
+                pass
+        return "end"
+
     def think(self, effort: str) -> Iterator[tuple[str, str]]:
         if effort:
             self.chat.think(effort)
         yield "note", f"Thinking: {self.chat.effort} ({', '.join(settings.THINK)})"
 
+    def switch(self, turbo: str) -> Iterator[tuple[str, str]]:
+        from dotori.cli import turbo_mode
+
+        before = turbo_mode(self.chat.engine)
+        if turbo:
+            self.chat.switch(turbo)
+        if turbo_mode(self.chat.engine) == before:  # `look` tells what is new
+            yield "note", before
+
+    def ask(self, text: str) -> Iterator[tuple[str, str]]:
+        from dotori.cli import dropped
+
+        yield from self.chat.ask(*dropped(text))
+        self.chat.save()
+
+    def resume(self, file: Path) -> Iterator[tuple[str, str]]:
+        self.chat.resume(file)
+        yield "resumed", ""
+
     def adopt(self, new: dict[str, Any]) -> None:
         if self.chat:
             vars(self.args).update(new)
             self.chat.think(new.get("think", self.chat.effort))
+            if not new.keys().isdisjoint(TURBO):
+                self.chat.tune()
 
     # On the screen:
 
@@ -726,22 +861,37 @@ class Talk(Burrow[None]):
         if text in ("/settings", "/setting"):  # also during an answer, which goes on
             self.question.sent()
             return self.open_settings()
+        if text == "/open":
+            self.question.sent()
+            return await self.browse()
         if not text or self.busy:  # what is written stays there
             return
-        from dotori.cli import dropped, thinking
+        from dotori.cli import value_of
 
         self.question.sent()
+        await self.chosen()
+        if text == "/clear":
+            self.thread.submit(lambda: self.chat and self.chat.clear())
+            return await self.empty()
+        if text == "/continue":
+            return await self.offer()
         self.busy, self.said, self.thought, self.kind = True, "", "", ""
-        self.record.append(f"> {text}\n\n")
+        self.parts, self.answer, self.sketch = Parts(), None, None
+        self.asked = f"> {text}\n\n"
+        self.record.append(self.asked)
         self.wait = Static(classes="quiet")
         await self.log_.mount(Static(Text(text), classes="you"), self.wait)
         self.log_.anchor()
-        if (effort := thinking(text)) is not None:
+        if (effort := value_of("/think", text)) is not None:
             self.thread.submit(self.work, lambda: self.think(effort))
+        elif (turbo := value_of("/turbo", text)) is not None:
+            self.thread.submit(self.work, lambda: self.switch(turbo))
         else:
-            self.thread.submit(self.work, lambda: self.chat.ask(*dropped(text)))
+            self.thread.submit(self.work, lambda: self.ask(text))
 
     async def look(self) -> None:
+        from dotori.cli import turbo_mode
+
         self.ticks += 1
         # The longer an answer, the longer it takes to draw: do it less often then, so that at most
         # a fifth of the time goes there and not to the model.
@@ -760,14 +910,106 @@ class Talk(Burrow[None]):
             if kind == "note":
                 self.record[-1] += f"{text}\n\n"
                 await self.log_.mount(Static(Text(text), classes="note"), before=self.wait)
+            elif kind == "choice":
+                title = "The answer seems to repeat itself (⏎ choose)"
+                await self.log_.mount(
+                    choice := Choice(title, REPEATS, self.choice.put), before=self.wait
+                )
+                if not self.question.text:  # else the user is writing; tab leads there too
+                    choice.focus()
+            elif kind == "resumed":
+                await self.show()
+            elif kind == "back":
+                await self.back()
             elif kind == "end":
                 await self.end()
             elif text:
                 await self.add(kind, text)
         if pieces:
             self.drawn = time.monotonic(), time.thread_time()
+        if self.chat and (turbo := turbo_mode(self.chat.engine)) != self.turbo:
+            self.turbo = turbo
+            note = Static(Text(turbo), classes="note")
+            await self.log_.mount(note, before=self.wait if self.busy else None)
         if pieces or self.ticks % 4 == 0:
             self.look_at_all()
+
+    async def on_option_list_option_selected(self, event: OptionList.OptionSelected) -> None:
+        if isinstance(event.option_list, Choice):
+            await self.chosen()
+            if done := event.option_list.pick(str(event.option_id)):
+                await done
+
+    async def browse(self) -> None:
+        """The last finished drawing, in the browser."""
+        drawn = [s for s in self.query(Sketch) if s is not self.sketch]
+        if drawn:
+            file = page(drawn[-1].code)
+            done = await asyncio.to_thread(subprocess.run, ["/usr/bin/open", file])
+            told = f"The drawing: {file.with_suffix('.svg')}"
+            if done.returncode:
+                told += " (no browser could be opened)"
+        else:
+            told = "There is no drawing yet."
+        before = self.wait if self.busy else None
+        await self.log_.mount(Static(Text(told), classes="note"), before=before)
+
+    async def empty(self) -> None:
+        """For another conversation."""
+        await self.log_.remove_children([w for w in self.log_.children if w.id != "hello"])
+
+    async def offer(self) -> None:
+        """The conversations on the disk, to go on with one."""
+        before = {str(file): text for file, text in history.latest(self.chat and self.chat.file)}
+        if not before:
+            return await self.log_.mount(
+                Static("There is no earlier conversation.", classes="note")
+            )
+
+        async def pick(file: str) -> None:
+            self.busy, self.kind, self.wait = True, "", Static(classes="quiet")
+            await self.log_.mount(self.wait)
+            self.thread.submit(self.work, lambda: self.resume(Path(file)))
+
+        title = "Go on with (⏎ choose, esc leave)"
+        await self.log_.mount(choice := Choice(title, before, pick))
+        self.log_.anchor()
+        choice.focus()
+
+    async def show(self) -> None:
+        """All of a conversation that came from the disk."""
+        await self.empty()
+        self.wait = Static(classes="quiet")
+        await self.log_.mount(self.wait)
+        for m in self.chat.messages:
+            text = history.text(m)
+            if m["role"] == "user":
+                self.record.append(f"> {text}\n\n")
+                await self.log_.mount(Static(Text(text), classes="you"), before=self.wait)
+                continue
+            if thought := m.get("reasoning_content"):
+                box = Collapsible(Static(Text(thought)), title="Thinking", collapsed=True)
+                await self.log_.mount(box, before=self.wait)
+            self.record[-1] += f"{text}\n\n"
+            self.parts, self.answer, self.sketch = Parts(), None, None
+            await self.say(text, end=True)
+        self.log_.anchor()
+
+    async def chosen(self) -> None:
+        if gone := self.query(Choice):
+            await gone.remove()
+            self.question.focus()
+
+    async def back(self) -> None:
+        """The answer comes anew."""
+        shown = list(self.log_.children)
+        you = max(i for i, w in enumerate(shown) if w.has_class("you"))
+        await self.log_.remove_children(
+            [w for w in shown[you + 1 :] if w is not self.wait and not w.has_class("note")]
+        )
+        self.said, self.thought, self.kind = "", "", ""
+        self.parts, self.answer, self.sketch = Parts(), None, None
+        self.record[-1] = self.asked
 
     async def add(self, kind: str, text: str) -> None:
         if kind == "thought":
@@ -780,12 +1022,31 @@ class Talk(Burrow[None]):
         else:
             if self.kind != "said":
                 self.fold()
-                self.answer = Markdown()
-                await self.log_.mount(self.answer, before=self.wait)
             self.said += text
             self.record[-1] += text
-            await self.answer.append(text)
+            await self.say(text)
         self.kind = kind
+
+    async def say(self, text: str, end: bool = False) -> None:
+        """A piece of the answer: text, or of a drawing."""
+        for kind, new in self.parts.feed(text, end):
+            if kind == "text":
+                if not self.answer:
+                    if not new.strip():
+                        continue
+                    self.answer = Markdown()
+                    await self.log_.mount(self.answer, before=self.wait)
+                await self.answer.append(new)
+                continue
+            self.answer = None
+            if not self.sketch:
+                self.sketch = Sketch()
+                await self.log_.mount(self.sketch, before=self.wait)
+            size = self.log_.scrollable_content_region
+            room = max(1, size.width), max(4, size.height - 8)
+            await self.sketch.write(new, room, end=kind == "done")
+            if kind == "done":
+                self.sketch = None
 
     def fold(self) -> None:
         if self.thought:
@@ -795,7 +1056,9 @@ class Talk(Burrow[None]):
 
     async def end(self) -> None:
         self.busy = False
+        await self.chosen()
         if self.kind == "said":
+            await self.say("", end=True)
             self.record[-1] = self.record[-1].rstrip() + "\n\n"
         if self.kind:
             c = self.chat
@@ -812,8 +1075,9 @@ class Talk(Burrow[None]):
         c = self.chat
         think = c.effort if c else self.args.think
         text = Text.assemble(SMALL, (" dotori", f"bold {INK}"), no_wrap=True, overflow="ellipsis")
-        text.append(f"   think {think} · {c.size if c else 0:,} / {self.args.context:,} tokens")
-        self.tell("#status", text.append(f" · {memory_gb():.1f} GB"))
+        self.question.border_title = "turbo mode on" if c and c.engine.turbo else ""
+        text.append(f"   think {think} · {c.size if c else 0:,} / {self.args.context:,} ")
+        self.tell("#status", text.append(f"tokens · {memory_gb():.1f} GB"))
 
         held = c.held() if c else []
         new = set(held) - self.held if self.busy else set()
@@ -824,22 +1088,28 @@ class Talk(Burrow[None]):
             text.append(f" · {c.dug:.0f} dug up a word", SOFT)
         self.tell("#ground", text)
 
-        if self.busy and not self.kind:
+        if self.busy and not self.query(Choice):  # there it waits for the user
             what = "Digging"
             if c and c.unread:
                 what = f"Reading, {c.unread:,} tokens to go"
             elif not c:
                 what = "Opening the model"
             roll = self.ticks // 4 % 4
-            self.wait.update(Text.assemble(f"{what} {'· ' * roll}", SMALL, " ·" * (3 - roll)))
+            text = Text.assemble(f"{what} {'· ' * roll}", SMALL, " ·" * (3 - roll))
+            if self.kind and c.speed:  # before, it is that of the last answer
+                text.append(f"  {c.speed:.1f} tokens/s")
+            self.wait.update(text)
 
-    def action_stop(self) -> None:
-        if self.chat and self.busy:
+    async def action_stop(self) -> None:
+        if not self.busy:
+            await self.chosen()
+        elif self.chat:
             self.chat.stop = True
 
     def action_help_quit(self) -> None:
         """Ctrl-C with nothing selected that it could copy."""
-        self.action_stop()
+        if self.chat and self.busy:
+            self.chat.stop = True
 
     def talk(self) -> None:
         """Runs it, and leaves the conversation in the terminal."""

@@ -17,6 +17,7 @@ experts while the SSD works, and a helper thread keeps the GPU from slowing down
 
 import fcntl
 import json
+import math
 import mmap
 import os
 import queue
@@ -37,6 +38,7 @@ import numpy as np
 from dotori.draft import Draft
 from dotori.model import FEW, Qwen4, State, groups, multipliers
 from dotori.pictures import Picture, Spot, positions, see
+from dotori.turbo import BUNCH, FIRST, Nonstop, Turbo, short_list
 
 THREADS = 8
 CLEAR = 0.1  # see `Engine.expect`
@@ -45,6 +47,18 @@ AHEAD = 512  # and from this many, nearly every expert is needed: read the next 
 
 type Views = list[Any]  # numpy views of a slot's memory
 type Files = dict[str, tuple[Path, int, str, list[int]]]  # tensor: file, offset, type, shape
+
+
+def tensors(path: Path) -> Files:
+    """What is in a file of weights, and where."""
+    with path.open("rb") as f:
+        size = int.from_bytes(f.read(8), "little")
+        head = json.loads(f.read(size))
+    head.pop("__metadata__", None)
+    return {
+        name: (path, 8 + size + m["data_offsets"][0], m["dtype"], m["shape"])
+        for name, m in head.items()
+    }
 
 
 class Load:
@@ -161,8 +175,7 @@ class Pool:
 
     def place(self, layer: int, experts: list[int], priority: int = 0) -> tuple[list[int], int]:
         """The slot of each expert, and how many were not here. What is missing starts to load."""
-        if self.desks:
-            self.free, self.desks = self.free + list(range(2 * self.experts)), []
+        self.clear_desks()
         for e in experts:  # first of all, so that none of them has to leave for another
             if (layer, e) in self.where:
                 self.where.move_to_end((layer, e))
@@ -182,12 +195,15 @@ class Pool:
                 load.ready.wait()
                 if load.error:
                     self.free.append(self.where.pop((layer, e)))
+                    self.wait_all()  # else the next answer meets the errors of the others
                     raise load.error
 
     def tidy(self) -> None:
-        """Forget the loads that have ended (guesses that were wrong)."""
+        """Forget the loads that have ended (guesses that were wrong). Those that failed are read
+        again if they are needed."""
         for key in [k for k, load in self.loading.items() if load.ready.is_set()]:
-            self.wait(key[0], [key[1]])
+            if self.loading.pop(key).error:
+                self.free.append(self.where.pop(key))
 
     # For many tokens at once MLX has a faster way to multiply, if the experts are few and in
     # order. Two desks of one whole layer each take turns in the first slots: one is read while the
@@ -209,6 +225,11 @@ class Pool:
             else:
                 self.where.move_to_end((layer, e))  # its slot must stay until it is copied
                 loads[e] = self.reader.add(self._views(first + e), self._views(slot), priority)
+
+    def clear_desks(self) -> None:
+        """Their slots are for any expert again."""
+        if self.desks:
+            self.free, self.desks = self.free + list(range(2 * self.experts)), []
 
     def take(self, layer: int, experts: list[int]) -> list[mx.array]:
         """The desk of a layer as soon as these experts, most used first, are on it."""
@@ -238,6 +259,11 @@ class Pool:
         for load in self.desks[layer % 2].values():
             load.ready.wait()  # a wrong read may still be writing here
         self.desks[layer % 2] = {}
+
+    def here(self, layer: int) -> mx.array:
+        """For each expert of the layer 1 if it is in memory, else 0."""
+        there = [(layer, e) in self.where for e in range(self.experts)]
+        return mx.array(there, mx.float32)
 
     def wait_all(self) -> None:
         for load in self.loading.values():
@@ -347,6 +373,13 @@ class Keeper:
         self.thread.join()
 
 
+def always(path: Path) -> dict[str, mx.array]:
+    """The weights of a file that are in memory all the time. They are read when they are used."""
+    left = ("switch_mlp", "ngram_embedding", "embed_tokens", "mtp.")
+    loaded = cast(dict[str, mx.array], mx.load(str(path)))
+    return {k: v for k, v in loaded.items() if not any(x in k for x in left)}
+
+
 class Engine:
     def __init__(
         self,
@@ -356,27 +389,37 @@ class Engine:
         fast_gpu: bool = True,
         kv_bits: int = 8,
         draft: bool = True,
+        turbo: Turbo | None = None,
+        matrices: Path | str | None = None,
     ):
         """`fast_gpu`: more speed for more power, see `Keeper`.
         `kv_bits`: how exactly attention remembers a text, 8 or 16. 16 takes 1.8 times the memory
         and says to the last bit what mlx-lm says.
         `draft`: `stream` checks several words at once that a small extra layer guesses, if the
-        folder has it (mtp.safetensors). It takes 0.5 GB, from the first `stream` on."""
-        folder = Path(folder)
+        folder has it (mtp.safetensors). It takes 0.5 GB, from the first `stream` on.
+        `turbo`: faster words from `stream`, which may be a little different ones, see turbo.py.
+        `Turbo()` is all of it. The little memory it needs is taken from the experts'.
+        `matrices`: a file with better versions of some weights of the folder (safetensors, with
+        the same names, types and shapes). They are used instead of those."""
+        self.folder = folder = Path(folder)
         files: Files = {}
         weights: dict[str, mx.array] = {}
         config = json.loads((folder / "config.json").read_text())
         for path in sorted(folder.glob("model-*.safetensors")):
-            with path.open("rb") as f:
-                size = int.from_bytes(f.read(8), "little")
-                for name, m in json.loads(f.read(size)).items():
-                    if name != "__metadata__":
-                        start = 8 + size + m["data_offsets"][0]
-                        files[name] = (path, start, m["dtype"], m["shape"])
-            left = ("switch_mlp", "ngram_embedding", "embed_tokens")
-            loaded = cast(dict[str, mx.array], mx.load(str(path)))
-            weights |= {k: v for k, v in loaded.items() if not any(x in k for x in left)}
-            del loaded  # it would hold all it has read until the pool is there: 0.9 GB
+            files |= tensors(path)
+            weights |= always(path)
+        extra = folder / "mtp.safetensors"
+        self.matrices = Path(matrices) if matrices else None
+        if self.matrices:
+            better = tensors(self.matrices)
+            known = files | (tensors(extra) if extra.is_file() else {})
+            for name, (*_, dtype, shape) in better.items():
+                if name.startswith("mtp.") and not extra.is_file():
+                    continue
+                if name not in known or known[name][2:] != (dtype, shape):
+                    raise ValueError(f"{self.matrices} is not for this model: see {name}")
+            files |= better
+            weights |= always(self.matrices)  # nothing was read yet of those they replace
         c = config["text_config"]
         # by default MLX keeps every buffer it ever used
         self.cache_limit = mx.set_cache_limit(int(256e6))
@@ -385,20 +428,28 @@ class Engine:
         self.sight = (folder / "vision.safetensors", config.get("vision_config"))
         self.picture_id = config.get("image_token_id")
         self.seen: dict[Picture, mx.array] = {}  # a picture of which only the start was read
+        self.quick: list[dict[str, Any]] = []  # the layers as turbo mode has them
+        self.nonstop: Nonstop | None = None
+        self.trouble = ""  # why there is no `nonstop` although it is wanted
+        self.short = short_list(folder) if turbo and turbo.short and draft else None
+        extra_bytes = 0
+        if turbo:
+            rows = 0 if self.short is None else len(self.short)
+            extra_bytes = rows * sum(a[0].nbytes for a in m.end[1])
+            extra_bytes += turbo.trims * sum(L["gate"].size * 9 // 16 for L in m.L)
         self.pool = Pool(
             folder / "experts.bin",
             m.layers,
             c["num_experts"],
             c["hidden_size"],
             c["moe_intermediate_size"],
-            int(pool_gb * 1e9),
+            int(pool_gb * 1e9) - extra_bytes,
         )
         self.threads = threads = ThreadPoolExecutor(THREADS)
         base = f"model.layers.{m.words_at}.ple.ple_embedding.ngram_embedding."
         names = [f"{base}{h}" for h in range((c["ngram_size"] - 1) * c["heads_per_ngram"])]
         self.words = Table(files, names, threads)
         self.embed = Table(files, ["model.embed_tokens"], threads)
-        extra = folder / "mtp.safetensors"
         self.extra = extra if draft and extra.is_file() else None
         self.draft: Draft | None = None  # opened by the first `stream`: `read` does not need it
         self.odd = multipliers(c["vocab_size"], c["ngram_size"])
@@ -408,7 +459,7 @@ class Engine:
         # Tokens of a prompt read at once. 512 instead of 2,048 saves 0.4 GB, but takes 1.8 times
         # as long.
         self.step, self.keeper = step, Keeper() if fast_gpu else None
-        self.guess = True
+        self.guess, self.failures, self.run = True, 0, m.top
         # rows of the word groups of the next piece of a long text, and what brings them
         self.early: tuple[np.ndarray, Callable[[], mx.array]] | None = None
         self.fast = {
@@ -418,9 +469,84 @@ class Engine:
         self.plain = {k: getattr(m, k) for k in self.fast}
         # nanoseconds the CPU waited for the GPU and for the SSD, and experts not in memory
         self.spent: Counter[str] = Counter()
+        self.tune(turbo)
+
+    def tune(self, turbo: Turbo | None) -> None:
+        """Turns turbo mode on, off or to other parts of it, between two answers."""
+        m = self.model
+        self.turbo, self.trouble = turbo, ""
+        if not (turbo and turbo.short):
+            self.short = None
+        elif self.short is None:
+            self.short = short_list(self.folder)
+        if self.draft:
+            self.draft.shorten(self.short)
+        # Fewer experts say as good things only with the better matrices.
+        run = min(turbo.experts, m.top) if turbo and self.matrices else m.top
+        self.quick = [{**L, "run": run} for L in m.L] if turbo else []
+        if turbo and turbo.nearby:
+            for L in self.quick:
+                L["here"] = 1  # each pass puts there which ones are
+        if turbo and turbo.trims:
+            for L in self.quick:
+                gate = L["gate"].astype(mx.bfloat16)
+                L["gate4"] = list(mx.quantize(gate, group_size=64, bits=4))
+            mx.eval(self.quick)
+        if not (turbo and turbo.nonstop):
+            self.stop_nonstop()
+        elif not self.nonstop:
+            try:
+                self.nonstop = Nonstop(self.pool)
+                m.asking = self.nonstop.kernels
+                # What many layers work with is there at once, 0.25 GB: keep less of it afterwards.
+                # That makes nothing slower.
+                mx.set_cache_limit(int(32e6))
+                if not self.same_without_stops():
+                    self.stop_nonstop("it failed its test on this Mac")
+            except OSError as error:
+                self.stop_nonstop(f"it cannot be loaded ({error})")
+
+    def stop_nonstop(self, trouble: str = "") -> None:
+        self.trouble, self.failures = trouble, 0
+        if self.nonstop:
+            self.nonstop.give()
+            self.nonstop.close()
+            self.nonstop = None
+            mx.set_cache_limit(int(256e6))
+
+    def same_without_stops(self) -> bool:
+        """Whether the model says the same to the last bit with and without `nonstop`. Few of the
+        experts are in memory yet, so most come while the GPU is at work and waits for them."""
+        plain, said = [{**L, "run": self.model.top} for L in self.model.L], list[Any]()
+        for nonstop in (self.nonstop, None):
+            state = self.state()
+            for tokens in ([1, 2, 3, 4], [5]):
+                carry = self.layers(tokens, state, quick=plain, nonstop=nonstop)
+                out = self.fast["tell"](self.model.end, carry)[0]
+                mx.eval(out)
+                if nonstop and not self.ended():
+                    return False
+                said.append(np.array(out.astype(mx.float32)))
+        return all(np.array_equal(a, b) for a, b in zip(said[:2], said[2:], strict=True))
+
+    def ended(self, stop: bool = False) -> bool:
+        """The end of a pass with `nonstop`: whether it went well."""
+        assert self.nonstop
+        good, missing, waited = self.nonstop.end(stop)
+        self.spent["missing"] += missing
+        self.spent["ssd"] += waited
+        return good
+
+    def held(self) -> list[tuple[int, int]]:
+        """The experts in memory: layer and number. Another thread may ask."""
+        nonstop = self.nonstop
+        if nonstop and nonstop.taken:
+            return [key for _, key in nonstop.held()]
+        return list(self.pool.where)
 
     def close(self) -> None:
         """Ends the threads. The memory comes back when nothing holds this engine any more."""
+        self.stop_nonstop()
         if self.keeper:
             self.keeper.close()
         self.pool.reader.close()
@@ -447,25 +573,38 @@ class Engine:
         state = state or self.state()
         m = self.model
         if self.extra and not self.draft:
-            self.draft = Draft(self.extra, m, self.embed)
+            self.draft = Draft(self.extra, m, self.embed, self.matrices)
+            self.draft.shorten(self.short)
         if draft := self.draft if self.extra else None:
             draft.start()
         with self.keeper or nullcontext():
             self.read_all(ids[:-1], state)
             seen, tokens, wide = self.numbers(ids), [*ids[-1:]], None
             ahead = 0  # words that were read, but not said yet
+            quick = list[dict[str, Any]]()  # the last word of the prompt is read as the others
+
+            def go_on(nonstop: Nonstop | None) -> tuple[list[mx.array], mx.array | None]:
+                """The word after each of `tokens`, and what the drafts start from."""
+                carry, wide = self.layers(tokens, state, quick=quick, nonstop=nonstop), None
+                if draft:
+                    out, wide = self.fast["tell"](m.end, carry)
+                else:
+                    out = self.fast["say"](m.end, carry)
+                words = [
+                    self.choose(out[:, i], [*seen, *guessed[:i]], pick, processors)
+                    for i in range(len(tokens))
+                ]
+                mx.eval(words, wide)
+                return words, wide
+
             try:
                 while count > 0:
-                    if draft:
-                        out, wide = self.fast["tell"](m.end, self.layers(tokens, state))
-                    else:
-                        out = self.read(tokens, state)
                     guessed = self.numbers(tokens[1:])
-                    words = [
-                        self.choose(out[:, i], [*seen, *guessed[:i]], pick, processors)
-                        for i in range(len(tokens))
-                    ]
-                    mx.eval(words, wide)
+                    if quick and self.nonstop:
+                        words, wide = self.without_stops(go_on, state)
+                    else:
+                        words, wide = go_on(None)
+                    quick = self.quick
                     said = list[int]()
                     for i, word in enumerate(map(int, words)):
                         ahead = len(tokens) - 1 - i
@@ -484,6 +623,28 @@ class Engine:
                         tokens += draft.guess(said, wide[:, : len(said)])[: count - 1]
             finally:
                 state.undo(ahead)
+
+    def without_stops[T](self, go_on: Callable[[Nonstop | None], T], state: State) -> T:
+        """A pass with `nonstop`; if it goes wrong, once more without."""
+        if self.keeper:
+            self.keeper.on.clear()  # the GPU has no gaps now
+        mark = state.mark()
+        try:
+            out = go_on(self.nonstop)
+        except BaseException:
+            self.ended(stop=True)
+            raise
+        if self.ended():
+            self.failures = 0
+            return out
+        state.back(mark)
+        self.spent["again"] += 1
+        self.failures += 1
+        if self.failures == 3:  # in a row
+            self.stop_nonstop("it went wrong three times")
+            if self.keeper:
+                self.keeper.__enter__()
+        return go_on(None)
 
     def choose(
         self,
@@ -549,10 +710,21 @@ class Engine:
         return None
 
     def layers(
-        self, tokens: Sequence[int | Spot], state: State, coming: Sequence[int | Spot] = ()
+        self,
+        tokens: Sequence[int | Spot],
+        state: State,
+        coming: Sequence[int | Spot] = (),
+        quick: Sequence[dict[str, Any]] = (),
+        nonstop: Nonstop | None = None,
     ) -> list[mx.array]:
-        """All but the end of `read`."""
+        """All but the end of `read`. `quick`: the layers, for turbo mode. With `nonstop` nothing is
+        waited for: the caller evaluates the result and then asks `ended`."""
         m, S = self.model, len(tokens)
+        self.run = quick[0]["run"] if quick else m.top  # experts for a token
+        single = FIRST if self.turbo and self.turbo.trims else 0
+        turn, bunch = None, list[Any]()
+        if self.nonstop and not nonstop:
+            self.nonstop.give()
         few, each = S <= FEW, 1 < S <= FEW
         steps: dict[int, list[mx.array]] = {}
         state.steps = None  # 30 MB a token, to go before the new ones come
@@ -578,7 +750,17 @@ class Engine:
             state.at += S
         carry, later = [mx.tile(h, (1, 1, m.streams))], None
         tails = h  # of the word groups, soon
-        for i, L in enumerate(m.L):
+        every = quick or m.L
+        if nonstop:
+            # else MLX would first turn the scales of all experts into the other type, and does not
+            # know that this must wait for the experts
+            assert h.dtype == self.pool.arrays[1].dtype
+            turn = nonstop.begin(S, self.run, CLEAR if self.guess else math.inf)
+        for i, L in enumerate(every):
+            if nonstop:
+                L = {**L, "ask": [nonstop.box, turn, nonstop.numbers[i]]}
+            elif "here" in L:
+                L = {**L, "here": self.pool.here(i)}
             if i == m.words_at:
                 tail = (
                     mx.zeros((1, 3 * m.gap, carry[0].shape[-1]), h.dtype)
@@ -590,7 +772,7 @@ class Engine:
                 if coming:
                     rows = groups(self.numbers(coming), last, m.eos, self.odd, self.sizes)
                     self.early = rows, self.words.start(rows)
-            after, s = m.L[min(i + 1, m.layers - 1)], state.layers.get(i)
+            after, s = every[min(i + 1, m.layers - 1)], state.layers.get(i)
             if m.attention[i]:
                 *asked, open_, h, back = do["look"](carry, L, at)
                 s = state.layers.setdefault(i, [None, None, None, None, 0, None])
@@ -611,6 +793,14 @@ class Engine:
                     also = [*also, tail[:, -3:], memory[-1:]]
                 state.layers[i] = also[-2:]
             ids, h, back, shared, x, share, guess = out
+            if nonstop:
+                carry = [h, back, shared, x, share, guess]  # the last are the slots
+                bunch += also
+                if i < single or i % BUNCH == BUNCH - 1:
+                    mx.async_eval(bunch, carry)
+                    bunch = []
+                carry += self.pool.arrays
+                continue
             mx.async_eval(ids)  # this first: the CPU waits for it
             if later is not None:
                 # the last guess is long ready, and the GPU has work: look at it now
@@ -649,7 +839,7 @@ class Engine:
         """Read what a layer will probably choose, behind everything that is needed now: those of
         the first 8 that are clearly ahead of the ninth. The others are right only half of the time.
         Without them the SSD reads a quarter less, and the answers are about as fast."""
-        top, scores = self.model.top, np.array(guess)[0]
+        top, scores = self.run, np.array(guess)[0]
         best = np.argpartition(-scores, top, axis=-1)[:, : top + 1]
         found = np.take_along_axis(scores, best, axis=-1)
         clear = found > found.min(axis=-1, keepdims=True) + CLEAR

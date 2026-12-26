@@ -5,9 +5,10 @@
 *Dotori* (도토리) is Korean for acorn. A squirrel buries its acorns and digs up only the ones it needs; this engine does
 that with the experts of a large model. **D**isk-**O**ffloaded **T**ransformer, **O**n-demand **R**outed **I**nference.
 
-Run **Qwen4-35B-A3B** on an Apple Silicon Mac in **about 7.2 GB of memory**, at 20 to 28 tokens a second.
+Run **Qwen4-35B-A3B** on an Apple Silicon Mac in **about 7.2 GB of memory**, at about 30 tokens a second, or 40 to 60 in
+[turbo mode](#turbo-mode).
 
-[한국어](https://github.com/sciencemj/dotori/blob/main/README.ko.md) · [Model on Hugging Face](https://huggingface.co/sciencemj/Qwen4-35B-A3B-4bit-on-ssd)
+[한국어](https://github.com/sciencemj/dotori/blob/main/README.ko.md) · [Model on Hugging Face](https://huggingface.co/sciencemj/Qwen4-35B-A3B-4bit-dotori-16GB-Mac)
 
 In 4 bits the model is 31 GB, too big for the memory of most Macs. But for each token it uses only 8 of the 256
 experts in every layer. This engine leaves the experts on the SSD and keeps only those used last in memory.
@@ -16,19 +17,19 @@ experts in every layer. This engine leaves the experts on the SSD and keeps only
 
 ## Try it
 
-You need a Mac with Apple Silicon, 16 GB of memory, 33 GB of free disk space and [uv](https://docs.astral.sh/uv/).
+You need a Mac with Apple Silicon, 16 GB of memory, 35 GB of free disk space and [uv](https://docs.astral.sh/uv/).
 
 ```bash
 uvx dotori
 ```
 
-The first start asks a few things step by step: whether to download the model (32 GB, into `~/.cache/huggingface`) or use a
+The first start asks a few things step by step: whether to download the model (34 GB, into `~/.cache/huggingface`) or use a
 folder you have, how much memory it may take, how long a conversation may get, and how long it thinks. After that it is
 ready in a few seconds.
 
 ```bash
 dotori "Why is the sky blue?"     # one question
-dotori --think off                # answer at once: off, low (default), high, xhigh
+dotori --think off                # answer at once: off, low, high (default), xhigh
 dotori --model ~/models/qwen4     # a folder you downloaded yourself
 dotori serve                      # a server with an OpenAI-style API, see below
 dotori settings                   # a screen to change the settings for good
@@ -38,12 +39,26 @@ dotori setup                      # the first questions again, step by step
 `dotori` alone opens a conversation on a screen of its own. Enter sends, Ctrl-J starts a new line, Esc stops an answer, ↑
 brings back the last question and `/exit` or Ctrl-D ends; the conversation then stays in the terminal. The thoughts of the
 model fold away once it answers. The line at the bottom is what the engine does right now: a column for each of the 40 layers,
-as high as it has experts in memory, and bright where one was just fetched from the SSD. Given a question, or in a pipe,
-dotori only prints text.
+as high as it has experts in memory, and bright where one was just fetched from the SSD. The two numbers beside it are the
+experts in memory (`acorns`) and how many each token of the answer needed from the SSD on average (`dug up a word`). While
+it answers, the speed stands below the text. Given a question, or in a pipe, dotori only prints text.
+
+`/clear` starts a new conversation, and `/continue` lists the last 20 to go on with one, also after dotori was closed.
+Conversations are kept on your Mac in `~/.local/state/dotori/conversations`, one file each that only you can read. dotori does
+not delete them; delete those you do not want to keep. A single question and scripts leave none.
+
+The model sees what it thought before its earlier answers, as Qwen recommends. That fills a conversation sooner. When the
+room gets short, the oldest thoughts are left out first; `keep_thoughts` set to `off` leaves out all of them.
 
 In a conversation `/think high` changes how long it thinks from the next answer on, and `/think` shows it. After such a
-change the next question reads the whole conversation again. `/settings` opens the settings and Esc goes back to the
-conversation. Thinking, context length and sampling then count from the next answer on, the rest from the next start on.
+change the next question reads the whole conversation again. `/turbo on` and `/turbo off` switch [turbo mode](#turbo-mode)
+for this conversation, and `/turbo` shows it. `/settings` opens the settings and Esc goes back to the
+conversation. Thinking, context length, sampling and turbo mode then count from the next answer on, the rest from the next
+start on.
+
+Ask for a drawing as SVG, and the picture appears on that screen while the model writes it; its code folds away below. macOS
+paints it, without scripts, files or web addresses that the code may name. A letter holds two pixels, so thin lines and
+small text get blurred: `/open` shows the last drawing sharp in your browser, and says where its file is.
 
 ### Pictures
 
@@ -73,7 +88,23 @@ for token in engine.stream(ids):  # the likeliest words; `pick=` takes a sampler
 engine.close()
 ```
 
-`dotori.pictures` shows at its top how a picture gets into `ids`.
+An answer can get into repeating itself without end. `dotori.lm.Repeats` notices it, also in a loop of mlx-lm:
+
+```python
+from dotori.lm import Repeats, other_than
+
+repeats, said = Repeats(tokenizer.get_vocab()), []
+for token in engine.stream(ids):
+    said.append(token)
+    if repeats.add(token):  # may be wrong with tables or data of many equal lines
+        break  # repeats.start: how many tokens of `said` came before what it repeats
+```
+
+To write anew from there, call `engine.stream` with a new state, `[*ids, *said[:repeats.start]]` and
+`processors=[other_than([said[repeats.start]], len(ids) + repeats.start)]`: then it does not begin with the same word again.
+
+`Engine(folder, turbo=Turbo())`, with `from dotori.turbo import Turbo`, turns [turbo mode](#turbo-mode) on; from Python it is
+off otherwise. `dotori.pictures` shows at its top how a picture gets into `ids`.
 
 ## A server for your programs
 
@@ -107,7 +138,13 @@ for chunk in client.chat.completions.create(model="qwen4-35b-a3b", messages=ques
 - **No stray Chinese.** Qwen slips single Chinese words into answers in other languages. Here Chinese or Japanese may
   only begin where the model is sure of it, so translations and the characters of names still work. It cut the
   Korean answers with such a word from 9 of 21 to 1 of 19, and with thinking from 6 of 8 to 1 of 10. When you write Chinese or Japanese yourself, it is off.
-  Bits of English slip in as often as before: in about a third of the Korean answers.
+- **Less stray English in Korean.** Single English words slip into Korean answers the same way: unlikely words that are
+  chosen by chance now and then, so mostly in long answers. When you write Korean, words less likely than 10% are not
+  chosen, unless all are. In long answers it cut such words from 8.9 to 1.8 in 1,000 tokens. `floor` in the settings
+  changes the 10%; 0 turns it off.
+- **No endless repetition.** An answer that only repeats itself is ended, with `length` as its `finish_reason`. A
+  conversation asks you instead: write on anew from before it, let it go on, or end the answer. `repeats` in the settings
+  turns this off.
 - **One answer at a time.** Up to 8 more requests wait. A program that closes its connection stops its answer.
 - **Long conversations stay quick.** What was read of the last ones is kept, so only what is new is read. A conversation may
   have up to 64,000 tokens with the answer, which takes about 9 GB of memory in all; [`context`](#settings) changes that. An
@@ -130,11 +167,82 @@ will take, already while you type, and warns when that is too much for your Mac:
 
 With `draft` off it is 0.5 GB less, and `pool_gb` counts one to one.
 
+### Turbo mode
+
+It makes the words of an answer come faster. It is off by default: set `turbo` to `on`, or write `/turbo on` in a
+conversation. The frame around the question then says `turbo mode on`. Prompts are read as without it. Under "Turbo mode in
+detail" each part has a switch of its own.
+
+**What it costs:** an answer is no longer exactly what the model with all 8 experts would say, and with "Prefer what is
+here" it depends a little on what was said before. In our tests that made answers no worse: on 482 questions turbo mode was
+about as good ([below](#calibrated-matrices)), and it put about as many foreign words into Korean answers (4.7 in 1,000 letters, against 5.0 with all
+8 experts and 7.2 in version 0.4.0). `--turbo-experts 8` stays closer to the model and is less fast.
+
+![Two time lines of the GPU while it makes one word. Without turbo mode it stops in every layer between choosing the experts and running 8 of them, and some come from the SSD. With turbo mode it does not stop, runs 5 experts, nearly all of them from memory, and guesses the next words faster. That gives 1.6 to 2.1 times the words a second.](https://raw.githubusercontent.com/sciencemj/dotori/main/assets/turbo.en.svg)
+
+The numbers in the picture are those of the table:
+
+| | setting | default | what it does | the answers |
+|---|---|---|---|---|
+| 1 | `turbo_nonstop` | on | the GPU gets all 40 layers at once and does not stop at each | the same |
+| 2 | `turbo_nearby` | on | experts in memory count a little more when a layer chooses, so fewer come from the SSD | a little different |
+| 3 | `turbo_short` | on | guesses at the next words come from the 40,960 most common words and all Korean ones | the same |
+| 4 | `turbo_trims` | on | the GPU starts sooner, and the next layer's experts are guessed with smaller numbers | the same |
+| 5 | `turbo_experts` | 5 | how many experts of a layer work on a word: 5, 6 or 8. The model was trained with 8, and without the [matrices](#calibrated-matrices) all 8 work | different below 8 |
+
+"The same" is apart from rounding. With `turbo_nearby` an answer also depends a little on what was said before it, because that
+decides which experts are in memory. With `--turbo-nearby off` it does not.
+
+### Calibrated matrices
+
+dotori also downloads a file with better versions of the matrices that every word uses, 1.6 GB, and takes them instead of
+those of the model, with and without turbo mode. They were rounded to 4 bits once more from
+Qwen's original, this time so that the errors cancel out on real texts. In turbo mode they make up for
+much of what fewer than 8 experts cost. With 5 experts these tests came out about the same:
+
+| | `--turbo off --matrices off` | `--turbo on` |
+|---|---|---|
+| maths in English and Korean, and Python: 482 questions | 448 right | 444 right |
+| of these 300 in Korean | 274 | 268 |
+| surprise at 24,000 words it did not write (nats a word, less is better) | 1.72 | 1.57 |
+| tool calls, 44, without and with thinking | 42, 44 | 40, 44 |
+| questions about 40 simple pictures | 32 | 34 |
+| facts found again in 40,000 tokens | 10 of 10 | 10 of 10 |
+
+The differences in the questions may be chance (p = 0.5, and 0.2 for the Korean ones).
+
+`matrices` set to `off` leaves the file out; then 8 experts run. With a model folder of your own (`--model`) dotori cannot know
+whether the matrices belong to it: if it holds this model, download the file and name it.
+
+```bash
+uvx hf download sciencemj/Qwen4-35B-A3B-4bit-dotori-16GB-Mac matrices.safetensors --revision matrices --local-dir .
+dotori --model ~/models/qwen4 --matrices matrices.safetensors
+```
+
 `serve`, `settings` and `setup` are commands only as a single word: to ask the model about one, add a word or a question mark.
 
 ## How fast
 
 Measured on one Mac: M5, 16 GB, on power. Other chips and slower SSDs were not tried yet.
+
+[Turbo mode](#turbo-mode) with the [calibrated matrices](#calibrated-matrices) against `--turbo off --matrices off`.
+The default, `--turbo off` with the matrices, is about as fast as the first column. Four rounds in turns, with other programs open:
+
+| tokens/s | without | `--turbo on` | |
+|---|---|---|---|
+| chat, the likeliest words | 31.3 | 53.5 | +71% |
+| code, the same | 33.0 | 63.2 | +92% |
+| tool calls, the same | 32.1 | 66.9 | +108% |
+| conversation with `--think low`, chooses freely | 28.5 | 51.8 | +82% |
+| summary of a text of 8,000 tokens | 25.5 | 40.6 | +59% |
+
+Reading a question takes as long as before. With it, whole answers came 1.6 times as fast, and the summary 1.2 times.
+The most memory was 7.6 GB instead of 7.8 in all of this, and 7.3 for short questions. A word takes 0.22 J instead of 0.32.
+Without turbo mode and without the [steady clock](#how-it-works), which rests on battery, it takes 0.18: so on battery turbo
+mode probably costs more energy, but that was not measured there. Whether the screen of the Mac stays
+as smooth was not measured.
+
+All that follows is older and without turbo mode.
 
 dotori guesses up to three words ahead and checks them all at once ([how](#how-it-works)). How much faster that is
 depends on how easy the text is to guess. Both ways took turns, with other programs open:
@@ -188,7 +296,8 @@ ago, so they are still in memory:
 
 ![A field of 10,240 dots, one for each expert: 40 layers down, 256 experts across. All are on the SSD, 18 GB. The 2,543 used last are lit, they are in memory too, 4.5 GB. The brightest are the 8 in every layer that this token uses.](https://raw.githubusercontent.com/sciencemj/dotori/main/assets/experts.en.svg)
 
-The GPU has to stop at each of the 40 layers to say which experts it needs. These things keep that short:
+Without [turbo mode](#turbo-mode) the GPU has to stop at each of the 40 layers to say which experts it needs. These things keep
+that short; [below](#without-stops) is what turbo mode does instead. The numbers are from without it:
 
 - **A pool of 4.5 GB** holds the 2,543 experts used last, out of 10,240. Most of what a token needs is there.
 - **Guessing one layer ahead.** While a layer runs, the choice of the next one is guessed, and what is clear of it is
@@ -203,7 +312,8 @@ The GPU has to stop at each of the 40 layers to say which experts it needs. Thes
 - **Straight into the GPU's memory.** Each expert is one piece in the file, and is read past the system's cache right
   into its place in the pool.
 - **A steady clock.** macOS slows the GPU down in the tiny gaps between two layers. A helper thread keeps it busy with
-  a very small task. That makes answers about a fifth faster and takes about twice the energy, so it rests on battery.
+  a very small task. That makes answers about a fifth faster and takes about twice the energy, so it rests on battery,
+  and while turbo mode writes, which has no such gaps.
   `Engine(folder, fast_gpu=False)` turns it off.
 
 This is how they play together in one layer, here when 2 of its 8 experts are not in the pool:
@@ -221,12 +331,26 @@ If nothing is missing, the GPU goes straight on, and the guess is looked at whil
 prompt is read up to 2,048 tokens at a time. That takes nearly every expert, so the whole next layer is read while the
 GPU works on this one.
 
+### Without stops
+
+In turbo mode the GPU gets all 40 layers of a word at once. Where a layer has chosen its experts, the GPU writes their numbers
+into memory that it shares with the CPU, and waits there. A thread written in C looks for them, has the missing ones read,
+and writes back where they are. So nothing has to be handed to the GPU between two layers, and Python is not
+asked at all.
+
+Apple does not promise that a GPU at work sees what the CPU writes meanwhile. So dotori compares both ways once when
+it starts, and uses this one only if they agree to the last bit. The GPU waits about 50 ms at most; if an answer takes longer, the
+result is thrown away and the word is made again with stops. After three such words in a row dotori goes on with stops and says so.
+
+`uvx` and `uv add` bring the C part ready made. From the source it needs a compiler (`xcode-select --install`); without one the
+rest of turbo mode works.
+
 Pictures are seen by a part of the model of its own, 0.9 GB. It is read one layer at a time, just when a picture comes,
 so it needs 0.4 GB for a million pixels instead of 1.6 and nothing afterwards.
 
 The SSD is only read, never written to.
 
-The answers are those of the 4-bit model: with the same order of operations, all 108 checked steps were equal to Apple's
+With `--turbo off --matrices off` the answers are those of the 4-bit model: with the same order of operations, all 108 checked steps were equal to Apple's
 mlx-lm to the last bit. The engine normally joins some multiplications to be faster, which changes the rounding a little.
 It also remembers a conversation in 8 bits instead of 16 (`kv_bits`), which saves 0.6 GB at the limit. In a test with
 16,000 tokens that changed the answers no more than the rounding does.

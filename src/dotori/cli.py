@@ -7,29 +7,44 @@ import re
 import signal
 import sys
 import time
-from collections.abc import Iterator
+from collections import defaultdict
+from collections.abc import Callable, Iterable, Iterator
 from ctypes import CDLL, c_uint64
 from pathlib import Path
 from typing import Any
 
-from dotori import settings
+from dotori import history, settings
 
+# The name it had before "-dotori-16GB-Mac"; Hugging Face leads from there to the new one. Files are
+# kept under the name asked for: with the new one, who has the model would download it all again.
 REPO = "sciencemj/Qwen4-35B-A3B-4bit-on-ssd"
 SIGHT = "vision.safetensors"  # the part of the model that sees pictures
 DRAFT = "mtp.safetensors"  # the part that guesses words
+# Better versions of many of its matrices, and the branch of REPO that has them. In the main branch
+# dotori 0.4.0 and older would download them too, without using them.
+MATRICES = "matrices.safetensors", "matrices"
 # what follows /picture: a file, as a terminal writes it when one is dropped there, and a question
 PICTURE = re.compile(r"""('[^']+'|"[^"]+"|(?:\\.|[^\s\\])+)\s*(.*)""", re.DOTALL)
 GREY, PLAIN = ("\033[90m", "\033[0m") if sys.stdout.isatty() else ("", "")
 
 
 def model_folder(args: Any) -> Path:
+    """Downloads what is needed and not there yet. Then `args.matrices` is a file, or empty."""
+    wanted, args.matrices = args.matrices, "" if args.matrices == "off" else args.matrices
     if args.model:
+        # It may be another model with matrices of the same shapes: only the user can know.
         return Path(args.model)
-    from huggingface_hub import snapshot_download
+    from huggingface_hub import hf_hub_download, snapshot_download
 
     # Pictures may never come: leave out what is for that.
     unused = [SIGHT] if args.draft == "on" else [SIGHT, DRAFT]
-    return Path(snapshot_download(REPO, ignore_patterns=unused))
+    folder = Path(snapshot_download(REPO, ignore_patterns=unused))
+    if not wanted:
+        try:
+            args.matrices = hf_hub_download(REPO, MATRICES[0], revision=MATRICES[1])
+        except OSError as error:  # no network, or no room: all works without them
+            print(f"Going on without the calibrated matrices: {error}", file=sys.stderr)
+    return folder
 
 
 def get_sight(args: Any, folder: Path) -> None:
@@ -50,14 +65,29 @@ def memory_gb() -> float:
     return raw[9] / 1e9
 
 
+def turbo_mode(engine: Any) -> str:
+    """Whether it is on, for the user."""
+    if not engine.turbo:
+        return "turbo mode off"
+    but = f", but the GPU stops at every layer: {engine.trouble}" if engine.trouble else ""
+    if engine.turbo.experts < 8 and not engine.matrices:
+        but += ", with 8 experts: fewer need the calibrated matrices"
+    return f"turbo mode on{but}"
+
+
 class Chat:
     """A conversation. It must be used in the thread that made it: MLX wants that."""
+
+    # What to do with an answer that only repeats itself: "back" to before that and write on anew,
+    # "on" as it is, or "end" it. Whoever shows the answer may ask the user.
+    decide: Callable[[], str] = staticmethod(lambda: "end")
 
     def __init__(self, args: Any, folder: Path):
         from mlx_lm.utils import load_tokenizer
 
         from dotori.engine import Engine
-        from dotori.lm import no_stray_chinese
+        from dotori.lm import Repeats, no_stray_chinese
+        from dotori.turbo import turbo
 
         self.args, self.folder = args, folder
         self.engine = Engine(
@@ -66,28 +96,57 @@ class Chat:
             fast_gpu=args.fast_gpu == "on",
             kv_bits=int(args.kv_bits),
             draft=args.draft == "on",
+            turbo=turbo(args),
+            matrices=args.matrices,
         )
         self.tokenizer = load_tokenizer(folder)
-        self.rule = no_stray_chinese(self.tokenizer.get_vocab())
+        vocab = self.tokenizer.get_vocab()
+        self.rule, self.repeats = no_stray_chinese(vocab), Repeats(vocab)
         self.think(args.think)
-        self.messages: list[dict[str, Any]] = []
-        self.read: list[Any] = []  # what `state` has read: the talk up to the last question
-        self.state = self.engine.state()
-        self.stop = False  # another thread may set it, to end an answer
+        self.clear()
         # for whoever shows it: tokens of the conversation and those still to be read; of the last
         # answer the tokens, those of its thoughts, how many a second, and how many experts each
         # needed from the SSD
         self.size = self.unread = self.count = self.thoughts = 0
         self.speed = self.dug = 0.0
 
+    def clear(self) -> None:
+        """A new conversation. The one before stays on the disk."""
+        self.file = history.new()
+        self.messages: list[dict[str, Any]] = []
+        self.read: list[Any] = []  # what `state` has read: the talk up to the last question
+        self.state = self.engine.state()
+        self.stop = False  # another thread may set it, to end an answer
+        self.size = 0
+
+    def resume(self, file: Path) -> None:
+        """Goes on with a conversation from the disk. A ValueError or OSError says why not."""
+        messages = history.load(file)
+        self.clear()
+        self.file, self.messages = file, messages
+        if any(isinstance(m["content"], list) for m in messages):
+            get_sight(self.args, self.folder)
+        self.size = len(self.tokens(ask=False))
+
+    def save(self) -> None:
+        if self.messages:
+            history.save(self.file, self.messages)
+
     def think(self, effort: str) -> None:
         """How long to think from the next answer on. The model is told so before all else, so it
         then reads the whole conversation again."""
-        from mlx_lm.sample_utils import make_sampler
-
         self.effort = settings.check("think", effort)
-        how = settings.sampling(self.args, thinking=self.effort != "off")
-        self.pick = make_sampler(*how, top_k=self.args.top_k)
+
+    def switch(self, turbo: str) -> None:
+        """Turbo mode "on" or "off", for this conversation."""
+        self.args.turbo = settings.check("turbo", turbo)
+        self.tune()
+
+    def tune(self) -> None:
+        """Turbo mode as `args` have it now, from the next answer on."""
+        from dotori.turbo import turbo
+
+        self.engine.tune(turbo(self.args))
 
     def tokens(self, ask: bool) -> list[Any]:
         from dotori.pictures import place
@@ -97,6 +156,7 @@ class Chat:
             add_generation_prompt=ask,
             enable_thinking=self.effort != "off",
             reasoning_effort=self.effort,
+            preserve_thinking=self.args.keep_thoughts == "on",
         )
         parts = [p for m in self.messages if isinstance(m["content"], list) for p in m["content"]]
         shown = [p["picture"] for p in parts if p["type"] == "image"]
@@ -104,8 +164,9 @@ class Chat:
 
     def ask(self, files: list[str], question: str) -> Iterator[tuple[str, str]]:
         """The answer to a question, about pictures if there are files or web addresses: pieces of
-        text, each a "thought", "said" or a "note" to the user. A ValueError or OSError says what
-        is wrong with the question; it is then not part of the conversation."""
+        text, each a "thought", "said" or a "note" to the user; after a "back" the whole answer
+        comes anew. A ValueError or OSError says what is wrong with the question; it is then not
+        part of the conversation."""
         from dotori import web
         from dotori.pictures import Picture
 
@@ -126,11 +187,21 @@ class Chat:
         yield from self.answer([*parts, {"type": "text", "text": question}] if parts else question)
 
     def answer(self, question: str | list[dict[str, Any]]) -> Iterator[tuple[str, str]]:
-        from dotori.lm import asked_in_chinese
+        from dotori.lm import asked_in_chinese, asked_in_korean, chooser, other_than
 
         self.messages.append({"role": "user", "content": question})
         try:
-            so_far, whole = self.tokens(ask=False), self.tokens(ask=True)
+            whole = self.tokens(ask=True)
+            # Room for an answer: leave out the oldest thoughts, and many at once, since all behind
+            # them must then be read again.
+            room = self.args.context - len(whole)
+            if room < min(self.args.max_tokens, self.args.context // 4):
+                for m in self.messages if self.args.keep_thoughts == "on" else []:
+                    if m.pop("reasoning_content", None):
+                        whole = self.tokens(ask=True)
+                        if len(whole) <= self.args.context // 2:
+                            break
+            so_far = self.tokens(ask=False)
             if (room := self.args.context - len(whole)) <= 0:
                 raise ValueError(
                     f"With this the conversation has {len(whole)} tokens; with the answer there is "
@@ -160,47 +231,109 @@ class Chat:
             )
             return
 
-        # A state cannot go back, and the thoughts of an answer are left out of the next prompt:
-        # so the answer goes on from a lent one.
         text = self.tokenizer.detokenizer
-        text.reset()
-        thinking, said, start = self.effort != "off", "", 0.0
-        dug, before = self.engine.spent, 0
+        thinking, thought, said = False, "", ""
+
+        def pieces(tokens: Iterable[int]) -> Iterator[tuple[str, str]]:
+            nonlocal thinking, thought, said
+            text.reset()
+            thinking, thought, said, self.thoughts = self.effort != "off", "", "", 0
+            for token in tokens:
+                self.thoughts += thinking
+                text.add_token(token)
+                new = text.last_segment
+                if thinking and "</think>" in new:
+                    last, _, new = new.partition("</think>")
+                    thinking, thought = False, thought + last
+                    yield "thought", last
+                if thinking:
+                    thought += new
+                else:
+                    new = new if said else new.lstrip("\n")  # which follow the thoughts
+                    said += new
+                yield "thought" if thinking else "said", new
+            text.finalize()
+            if thinking:
+                thought += text.last_segment
+            else:
+                said += text.last_segment
+            yield "thought" if thinking else "said", text.last_segment
+
+        how = settings.sampling(self.args, self.effort != "off")
+        floor = settings.floor(self.args, asked_in_korean(self.messages))
+        pick = chooser(*how, self.args.top_k, floor)
         rules = [] if asked_in_chinese(self.messages) else [self.rule]
-        try:
+        most = min(self.args.max_tokens, room)
+        watch, choice = self.args.repeats == "on", ""
+        made: list[int] = []  # the tokens of the answer
+        # behind which tokens it was written anew, and the words that led to a circle there
+        tried = defaultdict[tuple[int, ...], list[int]](list)
+
+        def write() -> Iterator[int]:
+            nonlocal watch, choice
+            ids, choice = [*whole[len(so_far) :], *made], ""
+            self.count, self.size = len(made), len(whole) + len(made)
+            self.repeats.reset()
+            for token in made:
+                self.repeats.add(token)
+                yield token
+            # A state cannot go back, and an answer is read again as a part of the next prompt,
+            # where it may look a little different: so it goes on from a lent one.
             with self.state.lend() as lent:
-                ids = whole[len(so_far) :]
-                most = min(self.args.max_tokens, room)
-                for token in self.engine.stream(ids, lent, most, self.pick, rules):
-                    self.count, self.size = self.count + 1, self.size + 1
-                    self.thoughts += thinking
-                    if self.count == 1:
+                if made:
+                    self.engine.read_all(ids[:-1], lent, lambda: self.stop)
+                    if self.stop:
+                        return
+                    ids = ids[-1:]
+                other = other_than(tried[tuple(made)], len(ids))
+                new, start, dug, before = 0, 0.0, self.engine.spent, 0
+                for token in self.engine.stream(ids, lent, most - len(made), pick, [*rules, other]):
+                    new, self.count, self.size = new + 1, self.count + 1, self.size + 1
+                    if new == 1:
                         start, before = time.perf_counter(), dug["missing"]
                     else:
-                        self.speed = (self.count - 1) / (time.perf_counter() - start)
-                        self.dug = (dug["missing"] - before) / (self.count - 1)
-                    text.add_token(token)
-                    new = text.last_segment
-                    if thinking and "</think>" in new:
-                        thought, _, new = new.partition("</think>")
-                        thinking = False
-                        yield "thought", thought
-                    if not thinking:
-                        new = new if said else new.lstrip("\n")  # which follow the thoughts
-                        said += new
-                    yield "thought" if thinking else "said", new
+                        self.speed = (new - 1) / (time.perf_counter() - start)
+                        self.dug = (dug["missing"] - before) / (new - 1)
+                    made.append(token)
+                    yield token
                     if self.stop:
-                        break
-            text.finalize()
-            said += "" if thinking else text.last_segment
-            yield "thought" if thinking else "said", text.last_segment
+                        return
+                    if watch and self.repeats.add(token):
+                        waited = time.perf_counter()
+                        choice = self.decide()
+                        if choice != "on":
+                            return
+                        watch, choice = False, ""
+                        start += time.perf_counter() - waited
+
+        furthest = 2 * most
+        try:
+            yield from pieces(write())
+            while choice:
+                begin = min(self.repeats.start, furthest // 2)
+                word = made[begin]
+                del made[begin:]
+                if choice == "end":  # the next answer is not to go on with what it repeated
+                    self.size = len(whole) + len(made)
+                    for _ in pieces(made):
+                        pass
+                    yield "note", "Ended: the answer repeated itself. That part is not remembered."
+                    break
+                tried[tuple(made)].append(word)
+                furthest = begin  # if it gets into a circle once more, go back twice as far
+                yield "back", ""
+                yield from pieces(write())
         finally:  # also when whoever reads this ends it
-            self.size -= self.thoughts  # they are not part of the next prompt
-            self.messages.append({"role": "assistant", "content": said.strip()})
+            if self.args.keep_thoughts != "on":
+                self.size -= self.thoughts  # they are not part of the next prompt
+            answer = {"role": "assistant", "content": said.strip()}
+            if thought.strip():
+                answer["reasoning_content"] = thought.strip()
+            self.messages.append(answer)
 
     def held(self) -> list[tuple[int, int]]:
         """The experts in memory: layer and number. Another thread may ask."""
-        return list(self.engine.pool.where)
+        return self.engine.held()
 
 
 def say(chat: Chat, files: list[str], question: str) -> None:
@@ -211,11 +344,21 @@ def say(chat: Chat, files: list[str], question: str) -> None:
             raise KeyboardInterrupt
         chat.stop = True
 
+    def decide() -> str:
+        print(f"{PLAIN}\n\nThe answer seems to repeat itself. ", end="")
+        reply = input("[b]ack to before that and write anew, [g]o on, or [e]nd it? ")
+        return {"b": "back", "g": "on"}.get(reply.strip().lower()[:1], "end")
+
+    if sys.stdin.isatty() and sys.stdout.isatty():
+        chat.decide = decide
     last, before = "", signal.signal(signal.SIGINT, stop)
     try:
         for kind, new in chat.ask(files, question):
             if kind == "note":
                 print(f"{GREY}{new}{PLAIN}", file=sys.stderr)
+            elif kind == "back":
+                print(f"{PLAIN}\n\n{GREY}Once more:{PLAIN}\n")
+                last = ""
             elif new:
                 if kind != last:
                     print(GREY if kind == "thought" else f"{PLAIN}\n\n" if last else "", end="")
@@ -286,10 +429,11 @@ def arguments(given: list[str] | None = None) -> Any:
     return args
 
 
-def thinking(line: str) -> str | None:
-    """What /think is to be set to, "" if it is only asked for; None: that is not the command."""
-    command, _, rest = line.partition(" ")
-    return rest.strip() if command == "/think" else None
+def value_of(command: str, line: str) -> str | None:
+    """What /think or /turbo is to be set to, "" if it is only asked for; None: the line is not that
+    command."""
+    first, _, rest = line.partition(" ")
+    return rest.strip() if first == command else None
 
 
 def dropped(line: str) -> tuple[list[str], str]:
@@ -337,6 +481,8 @@ def main() -> None:
 
         return Talk(args, lambda: Chat(args, folder)).talk()
     chat = Chat(args, folder)
+    if chat.engine.turbo:
+        print(f"{GREY}{turbo_mode(chat.engine)}{PLAIN}", file=sys.stderr)
     if args.question:
         try:
             return say(chat, args.picture, " ".join(args.question))
@@ -352,7 +498,18 @@ def main() -> None:
         if question:
             print()
             try:
-                if (effort := thinking(question)) is None:
+                if (turbo := value_of("/turbo", question)) is not None:
+                    if turbo:
+                        chat.switch(turbo)
+                    print(f"{GREY}{turbo_mode(chat.engine)}{PLAIN}\n")
+                    continue
+                if question == "/clear":
+                    chat.clear()
+                    print(f"{GREY}A new conversation.{PLAIN}\n")
+                    continue
+                if question == "/continue":
+                    raise ValueError("/continue works on the screen only: start dotori by itself.")
+                if (effort := value_of("/think", question)) is None:
                     say(chat, *dropped(question))
                     continue
                 if effort:

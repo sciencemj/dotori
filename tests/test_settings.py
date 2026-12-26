@@ -92,6 +92,7 @@ def test_only_changes_are_saved_and_only_the_user_can_read_them(file: Path):
         ("host", ""),
         ("api_key", "two words"),
         ("model", "/nowhere"),
+        ("matrices", "/nowhere.safetensors"),
     ],
 )
 def test_wrong_values_are_refused(name: str, value: object):
@@ -173,10 +174,10 @@ def test_the_screen_changes_checks_and_saves(file: Path):
             return json.loads(file.read_text())
 
         await go_to(screen, press, "think")
-        await press("right")
-        assert saved() == {"think": "high"} and "Saved" in say(screen, "#note")
-        assert "high" in str(rows(screen)) and changed(screen) == ["think"]
-        await press("left", "left")
+        await press("left")
+        assert saved() == {"think": "low"} and "Saved" in say(screen, "#note")
+        assert "low" in str(rows(screen)) and changed(screen) == ["think"]
+        await press("left")
         assert screen.values["think"] == "off"
         await press("d")
         assert saved() == {} and changed(screen) == []
@@ -233,7 +234,7 @@ def test_the_screen_shows_all_but_the_key(file: Path):
         await go_to(screen, press, "kv_bits")
         shown = {option.id for option in screen.list.options}
         assert set(settings.SETTINGS) <= shown
-        for name in ("Server", "Advanced"):
+        for name in settings.FOLDED:
             assert any(name in row for row in rows(screen))
 
     on_screen(use)
@@ -287,18 +288,42 @@ def test_pictures_come_with_a_question(tmp_path: Path):
         get_sight(args, tmp_path / "other")
 
 
-def test_only_what_is_used_is_downloaded(monkeypatch: pytest.MonkeyPatch):
+def test_only_what_is_used_is_downloaded(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+):
     left_out: list[list[str]] = []
+    better: list[str] = []
 
     def download(repo: str, ignore_patterns: list[str]) -> str:
         left_out.append(ignore_patterns)
         return "/somewhere"
 
+    def download_file(repo: str, name: str, revision: str) -> str:
+        if better:
+            raise FileNotFoundError("no network")
+        better.append(f"{name} of {revision}")
+        return "/cache/matrices.safetensors"
+
+    def matrices(*given: str) -> str:
+        args = arguments(list(given))
+        folder = model_folder(args)
+        assert folder == (tmp_path if args.model else Path("/somewhere"))
+        return args.matrices
+
     hub = pytest.importorskip("huggingface_hub")
     monkeypatch.setattr(hub, "snapshot_download", download)
-    for args in ([], ["--draft", "off"]):
-        assert model_folder(arguments(args)) == Path("/somewhere")
+    monkeypatch.setattr(hub, "hf_hub_download", download_file)
+    assert matrices() == "/cache/matrices.safetensors" and "without" not in capsys.readouterr().err
+    assert better == ["matrices.safetensors of matrices"]
+    assert matrices("--draft", "off") == "" and "no network" in capsys.readouterr().err
     assert left_out == [["vision.safetensors"], ["vision.safetensors", "mtp.safetensors"]]
+
+    (tmp_path / "experts.bin").touch()
+    (file := tmp_path / "own.safetensors").touch()
+    assert matrices("--matrices", "off") == "" and matrices("--matrices", str(file)) == str(file)
+    folder = "--model", str(tmp_path)  # never with one of these: it may be another model
+    assert matrices(*folder) == "" and matrices(*folder, "--matrices", str(file)) == str(file)
+    assert capsys.readouterr().err == ""
 
 
 def test_the_screen_tells_the_memory_already_while_typing(monkeypatch: pytest.MonkeyPatch):

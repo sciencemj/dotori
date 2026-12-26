@@ -1,6 +1,6 @@
 [project]
 name = "dotori"
-version = "0.4.0"
+version = "0.5.0"
 description = "Disk-Offloaded Transformer, On-demand Routed Inference: Qwen4-35B-A3B on an Apple Silicon Mac in about 7.2 GB of memory, with its experts on the SSD"
 readme = "README.md"
 license = "MIT"
@@ -15,7 +15,7 @@ pictures = ["pillow>=11"]
 
 [project.urls]
 Repository = "https://github.com/sciencemj/dotori"
-Model = "https://huggingface.co/sciencemj/Qwen4-35B-A3B-4bit-on-ssd"
+Model = "https://huggingface.co/sciencemj/Qwen4-35B-A3B-4bit-dotori-16GB-Mac"
 
 [project.scripts]
 dotori = "dotori.cli:main"
@@ -26,8 +26,20 @@ dev = ["pytest>=9", "ruff>=0.14", "pillow>=11"]
 compare = ["mlx-vlm>=0.8.3"]
 
 [build-system]
-requires = ["uv_build>=0.9,<1"]
-build-backend = "uv_build"
+requires = ["hatchling>=1.27"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.hooks.custom]
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/dotori"]
+artifacts = ["src/dotori/nonstop.dylib"]
+
+[tool.hatch.build.targets.sdist]
+only-include = ["src", "hatch_build.py"]
+
+[tool.uv]
+cache-keys = [{ file = "pyproject.toml" }, { file = "hatch_build.py" }, { file = "src/dotori/nonstop.c" }]
 
 [tool.ruff]
 line-length = 100

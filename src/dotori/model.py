@@ -22,6 +22,8 @@ import mlx.core as mx
 import mlx.nn as nn
 import numpy as np
 
+from dotori.turbo import BONUS, OVER
+
 EPS = 1e-6
 FEW = 4  # up to so many tokens at once some can be taken back: words that were only drafted
 
@@ -142,6 +144,23 @@ class State:
                 s[2] = keys[:, (s[4] - blocks) * size :]
         self.steps = None
 
+    def mark(self) -> "State":
+        """What `back` needs to undo all that is read from here on, up to `FEW` tokens at once. It
+        holds none of what only gets longer: MLX would then copy all of it."""
+        mark = copy.copy(self)
+        mark.steps = None
+        mark.layers = {
+            i: [None if len(s) > 2 and k in GROW else a for k, a in enumerate(s)]
+            for i, s in self.layers.items()
+        }
+        return mark
+
+    def back(self, mark: "State") -> None:
+        for i, s in self.layers.items():
+            old = mark.layers[i]
+            s[:] = [s[k] if len(s) > 2 and k in GROW else a for k, a in enumerate(old)]
+        vars(self).update({k: v for k, v in vars(mark).items() if k != "layers"})
+
     @contextmanager
     def lend(self) -> Iterator["State"]:
         """A state for an answer, which goes on from here and is then dropped. A copy would do too,
@@ -169,6 +188,7 @@ class Qwen4:
     def __init__(self, config: dict[str, Any], weights: dict[str, mx.array], kv_bits: int = 16):
         """`kv_bits`: how exactly keys and values are remembered. 16 is how they are made."""
         c, self.kv_bits = config["text_config"], kv_bits
+        self.asking: Any = None  # the kernels of turbo.py, once they are needed
         if (c["linear_key_head_dim"], c["linear_conv_kernel_dim"], c["output_gate_type"]) != (
             128,
             4,
@@ -346,16 +366,39 @@ class Qwen4:
 
     def choose(self, L: dict[str, Any], after: dict[str, Any], h: mx.array) -> list[mx.array]:
         """Second half of a layer up to its experts, and a guess at the next layer's choice (many
-        tokens do not use it, then it is never calculated)."""
+        tokens do not use it, then it is never calculated).
+        In turbo mode L also has `run`, how many experts to choose, and may have `here`, which of
+        them are in memory, and `ask`, with which the GPU itself gets their slots. Those then come
+        instead of the guess."""
         x, back = self.mix(L["mix2"], h)
         logits = x.astype(mx.float32) @ L["gate"].T
-        ids = mx.argpartition(-logits, self.top - 1, axis=-1)[..., : self.top]
-        share = mx.softmax(mx.take_along_axis(logits, ids, axis=-1), axis=-1)
+        run, ask, wanted = L.get("run", self.top), L.get("ask"), logits
+        if (here := L.get("here")) is not None:
+            wanted = logits + BONUS * (self.asking.here(ask, logits) if ask else here)
+        ids = mx.argpartition(-wanted, run - 1, axis=-1)[..., :run]
+        share = mx.take_along_axis(logits, ids, axis=-1)
+        if run == self.top:
+            share = mx.softmax(share, axis=-1)
+        else:
+            over = min(OVER, logits.shape[-1])
+            first = -mx.partition(-logits, over - 1, axis=-1)[..., :over]
+            share = mx.exp(share - mx.logsumexp(first, axis=-1, keepdims=True))
+        y, z = x, h
+        if ask:  # this first: the CPU waits for it
+            asked = self.asking.ask(ask, ids)
+            y, z = mx.depends([x, h], [asked])
         gate, up, weigh, _ = mx.split(
-            times(x, L["shared"][0]), [self.hidden, 2 * self.hidden, 2 * self.hidden + 1], axis=-1
+            times(y, L["shared"][0]), [self.hidden, 2 * self.hidden, 2 * self.hidden + 1], axis=-1
         )
         shared = mx.sigmoid(weigh) * times(nn.silu(gate) * up, L["shared"][1])
-        guess = self.mix(after["mix2"], h)[0].astype(mx.float32) @ after["gate"].T
+        guess = self.mix(after["mix2"], z)[0]
+        if "gate4" in after:  # exact enough to say what to read ahead
+            guess = times(guess, after["gate4"]).astype(mx.float32)
+        else:
+            guess = guess.astype(mx.float32) @ after["gate"].T
+        if ask:
+            told = self.asking.tell(ask, guess)
+            guess = self.asking.wait(ask, ids, asked, told, shared)
         return [ids, h, back, shared, x, share, guess]
 
     # ---- layers

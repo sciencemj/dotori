@@ -14,12 +14,15 @@ from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
+import numpy as np
 import pytest
 from textual.widgets import Collapsible, Markdown, Static
 
-from dotori import cli, screens
+from dotori import cli, history, screens
 from dotori.acorn import ACORN, NOW
-from dotori.screens import Settings, Talk, ground
+from dotori.lm import Repeats
+from dotori.pictures import Picture
+from dotori.screens import Canvas, Settings, Sketch, Talk, ground
 
 
 class State:
@@ -38,7 +41,8 @@ class Engine:
 
     def __init__(self, answers: Sequence[str]):
         self.answers, self.spent = iter(answers), Counter[str]()
-        self.pool = SimpleNamespace(where={(0, 1): 0, (0, 2): 1, (3, 9): 2})
+        self.turbo: Any = None
+        self.trouble, self.matrices = "", None
         self.read: list[int] = []  # how many letters each time
         self.closed = threading.Event()
 
@@ -56,6 +60,9 @@ class Engine:
         for word in next(self.answers).split("_")[:most]:
             self.spent["missing"] += 5
             yield word
+
+    def held(self) -> list[tuple[int, int]]:
+        return [(0, 1), (0, 2), (3, 9)]
 
     def close(self) -> None:
         self.closed.set()
@@ -79,19 +86,43 @@ class Words:
 class Chat(cli.Chat):
     def __init__(self, *answers: str, think: str = "low", context: int = 1000, most: int = 100):
         self.args = SimpleNamespace(
-            think=think, context=context, max_tokens=most, temperature=None, top_p=None, top_k=20
+            think=think,
+            context=context,
+            max_tokens=most,
+            temperature=None,
+            top_p=None,
+            top_k=20,
+            floor=None,
+            repeats="on",
+            keep_thoughts="off",
         )
         self.engine, self.tokenizer = Engine(answers), SimpleNamespace(detokenizer=Words())
+        self.repeats: Any = Repeats({"</think>": "</think>"})  # type: ignore[dict-item]
         self.rule, self.messages, self.read, self.stop = None, [], [], False
-        self.state = self.engine.state()
+        self.state, self.file = self.engine.state(), history.new()
         self.size = self.unread = self.count = self.thoughts = 0
         self.speed = self.dug = 0.0
         self.think(think)
 
     def tokens(self, ask: bool) -> Any:
         """A letter is a token."""
-        text = self.effort + "".join(f"<{m['role'][0]}>{m['content']}" for m in self.messages)
+        text = self.effort
+        for m in self.messages:
+            thought = m.get("reasoning_content", "") if self.args.keep_thoughts == "on" else ""
+            text += f"<{m['role'][0]}>" + (f"{thought}|" if thought else "") + m["content"]
         return text + "<a>" * ask
+
+
+def test_korean_gets_a_floor(monkeypatch: pytest.MonkeyPatch):
+    floors: list[float] = []
+    monkeypatch.setattr("dotori.lm.chooser", lambda *how: floors.append(how[3]))
+    chat = Chat("Yes", "네", "Yes", think="off")
+    for question in ("Is it?", "그래?", "Sure?"):  # it goes on in the same conversation
+        list(chat.ask([], question))
+    chat.args.floor = 3.0
+    chat.engine.answers = iter(["Yes"])
+    list(chat.ask([], "Really?"))
+    assert floors == [0, 0.1, 0.1, 0.03]
 
 
 class Slow(Chat):
@@ -110,7 +141,7 @@ def test_the_thoughts_are_kept_apart_and_not_in_the_next_question():
         ("said", "Yes"),
         ("said", " it is."),
     ]
-    assert chat.messages[-1] == {"role": "assistant", "content": "Yes it is."}
+    assert chat.messages[-1]["content"] == "Yes it is."
     assert (chat.count, chat.thoughts, chat.dug) == (
         5,
         3,
@@ -124,6 +155,235 @@ def test_the_thoughts_are_kept_apart_and_not_in_the_next_question():
     chat.engine.answers = iter(["Fine."])
     assert list(chat.ask([], "Well?"))[0] == ("said", "Fine.")
     assert chat.engine.read[-1] == len("off<u>Is it?<a>Yes it is.<u>Sure?<a><u>Well?")  # all
+
+
+def test_the_model_sees_its_earlier_thoughts_until_there_is_no_room():
+    chat = Chat("Hm,_ easy._</think>_Yes.", "So_</think>_No.", "Ah_</think>_Maybe.", context=200)
+    chat.args.keep_thoughts = "on"
+    list(chat.ask([], "Is it?"))
+    assert chat.messages[-1] == {
+        "role": "assistant",
+        "content": "Yes.",
+        "reasoning_content": "Hm, easy.",
+    }
+    assert chat.size == len("low<u>Is it?<a>") + chat.count
+    list(chat.ask([], "Sure?"))
+    assert chat.engine.read[-1] == len("<a>Hm, easy.|Yes.<u>Sure?")
+    list(chat.ask([], "x" * 100))  # less than the 50 of an answer would be left
+    assert [m.get("reasoning_content") for m in chat.messages[1::2]] == [None, None, "Ah"]
+    assert chat.engine.read[-1] == len("low<u>Is it?<a>Yes.<u>Sure?<a>No.<u>") + 100  # all anew
+
+
+def test_what_repeated_is_not_among_the_thoughts_either():
+    chat = Chat(f"Well{LOOP}", think="low", most=1000, context=9000)
+    decided(chat, "end")
+    assert chat.messages[-1] == {"role": "assistant", "content": "", "reasoning_content": "Well"}
+
+
+def test_a_new_conversation_and_back_to_the_one_before(conversations: Path):
+    svg = "Here:\n\n```svg\n<svg viewBox='0 0 9 9'></svg>\n```\n"
+    chat = Chat("Hm_</think>_Yes", f"So_</think>_{svg}", "Red", "Blue", think="low")
+
+    async def use(screen: Talk, pilot: Any) -> None:
+        async def command(text: str) -> None:
+            screen.question.insert(text)
+            await pilot.press("enter")
+            await pilot.pause()
+
+        await command("/continue")
+        assert "no earlier" in say(screen, ".note")
+        await ask(screen, pilot, "Is it [so]?")
+        await ask(screen, pilot, "Draw")
+        first = chat.file
+        await command("/clear")
+        await until(lambda: chat.file != first)
+        assert not chat.messages and not screen.query(".you") and not screen.query(Markdown)
+        assert screen.query("#hello")
+        await ask(screen, pilot, "A colour?")
+        assert chat.engine.read[-1] == len("low<u>A colour?")
+
+        await command("/continue")
+        (choice,) = screen.query(screens.Choice)
+        assert choice.option_count == 1 and "Is it [so]?" in str(
+            choice.get_option_at_index(0).prompt
+        )
+        await pilot.press("escape")
+        await pilot.pause()
+        assert not screen.query(screens.Choice) and len(screen.query(".you")) == 1
+        await command("/continue")
+        await pilot.press("enter")
+        await until(lambda: chat.file == first and not screen.busy)
+        assert [str(w.render()) for w in screen.query(".you").results(Static)] == [
+            "Is it [so]?",
+            "Draw",
+        ]
+        assert screen.query_one(Markdown).source == "Yes" or len(screen.query(Markdown)) > 1
+        assert len(screen.query(Sketch)) == 1 and screen.focused is screen.question
+        assert chat.messages[1]["reasoning_content"] == "Hm"
+        await ask(screen, pilot, "And now?")
+        assert len(history.load(first)) == 6
+
+    on_screen(lambda: chat, use)
+    files = list(conversations.iterdir())
+    assert len(files) == 2 and {f.stat().st_mode & 0o777 for f in files} == {0o600}
+
+
+def test_a_drawing_opens_in_the_browser(monkeypatch: pytest.MonkeyPatch):
+    opened: list[Path] = []
+    real = screens.subprocess.run
+
+    def run(command: list[Any], **more: Any) -> Any:
+        if command[0] != "/usr/bin/open":  # what paints
+            return real(command, **more)
+        opened.append(command[1])
+        return SimpleNamespace(returncode=0)
+
+    monkeypatch.setattr(screens.subprocess, "run", run)
+    one, two = (f'<svg viewBox="0 0 {n} 9"><path d="M0 0"/></svg>' for n in (1, 2))
+    chat = Chat(f"{one}\n\nand\n\n{two}\n", think="off")
+
+    async def use(screen: Talk, pilot: Any) -> None:
+        for question in ("/open", "Draw", "/open"):
+            screen.question.insert(question)
+            await pilot.press("enter")
+            await until(lambda: not screen.busy and not screen.question.text)
+            await pilot.pause(0.1)
+        assert "no drawing yet" in say(screen, ".note") and len(chat.messages) == 2
+
+    on_screen(lambda: chat, use)
+    (page,) = opened
+    assert '<img src="drawing.svg"' in page.read_text()
+    svg = page.with_name("drawing.svg").read_text()
+    assert 'viewBox="0 0 2 9"' in svg and 'xmlns="http://www.w3.org/2000/svg"' in svg
+
+
+def test_a_broken_file_does_not_hide_the_other_conversations(conversations: Path):
+    pixels = np.arange(12, dtype=np.uint8).reshape(2, 2, 3)
+    parts = [
+        {"type": "image", "picture": Picture("k", pixels)},
+        {"type": "text", "text": "What? " * 20},
+    ]
+    history.save(history.new(), [{"role": "user", "content": parts}])
+    (conversations / "a.json").write_text("{")
+    (conversations / "b.json").write_text('[{"role": "user"}]')
+    ((file, text),) = history.latest()
+    assert "  [picture] What? What?" in text and len(text) < 80 and text.endswith("…")
+    assert history.latest(but=file) == []
+    picture = history.load(file)[0]["content"][0]["picture"]
+    assert picture.key == "k" and (picture.pixels == pixels).all()
+
+
+LOOP = "_and_ so_ on" * 200
+
+
+def decided(chat: Chat, *choices: str) -> list[tuple[str, str]]:
+    """The answer, when the user chooses these."""
+    left = iter(choices)
+    chat.decide = lambda: next(left)
+    return [(kind, new) for kind, new in chat.ask([], "Tell me") if new or kind == "back"]
+
+
+def test_an_answer_that_repeats_itself_is_written_anew_from_before_that():
+    chat = Chat(f"Hm_</think>_Once_ upon{LOOP}", " a_ time", think="low", most=1000, context=9000)
+    pieces = decided(chat, "back")
+    at = pieces.index(("back", ""))
+    assert at < 400  # not all 600
+    assert pieces[at + 1 :] == [
+        ("thought", "Hm"),
+        ("said", "Once"),
+        ("said", " upon"),
+        ("said", " a"),
+        ("said", " time"),
+    ]
+    assert chat.messages[-1]["content"] == "Once upon a time"
+    assert (chat.count, chat.thoughts) == (6, 2)
+    assert chat.size == len("low<u>Tell me<a>") + 4
+    assert chat.engine.read[-1] == len("<a>") + 3  # but for the last of the four tokens it keeps
+
+
+def test_the_word_that_led_to_a_circle_is_not_chosen_there_again(monkeypatch: pytest.MonkeyPatch):
+    refused: list[tuple[list[str], int]] = []
+    monkeypatch.setattr(
+        "dotori.lm.other_than", lambda words, said: refused.append(([*words], said))
+    )
+    again = LOOP.replace("_and", "_or").removeprefix("_")
+    chat = Chat(f"One{LOOP}", again, " then", think="off", most=1000, context=9000)
+    decided(chat, "back", "back")
+    # the second time it goes back further, here to the beginning
+    assert refused == [([], len("<a>")), (["and"], 1), (["One"], len("<a>"))]
+    assert chat.messages[-1]["content"] == "then"
+
+
+def test_an_answer_may_go_on_repeating_itself_or_end_without_that_in_the_conversation():
+    chat = Chat(f"One{LOOP}", f"Two{LOOP}", f"Three{LOOP}", think="off", most=1000, context=9000)
+    assert len(decided(chat, "on")) == chat.count == 601  # and it asks only once
+    *_, note = decided(chat, "end")
+    assert note[0] == "note" and "repeated itself" in note[1]
+    assert chat.messages[-1]["content"] == "Two" and chat.count < 400
+    chat.args.repeats = "off"
+    assert len(decided(chat)) == 601
+
+
+def test_the_screen_asks_what_to_do_with_an_answer_that_repeats_itself():
+    chat = Chat(*[f"Once{LOOP}", " more"] * 2, f"Once{LOOP}", think="off", most=1000, context=9000)
+
+    async def use(screen: Talk, pilot: Any) -> None:
+        async def go() -> None:
+            screen.question.insert("Go")
+            await pilot.press("enter")
+            await until(lambda: screen.query(screens.Choice))
+            await pilot.pause()
+
+        await go()
+        assert isinstance(screen.focused, screens.Choice)
+        await pilot.press("enter")
+        await until(lambda: not screen.busy)
+        assert [m.source for m in screen.query(Markdown)] == ["Once more"]
+        assert screen.record == ["> Go\n\nOnce more\n\n"]
+        assert not screen.query(screens.Choice) and screen.focused is screen.question
+
+        chat.engine.answers = iter([f"Once{LOOP}"] * 2)
+        await go()
+        await pilot.press("down", "enter")
+        await until(lambda: not screen.busy)
+        assert chat.count == 601
+        await go()
+        await pilot.press("escape")  # as if it was to end
+        await until(lambda: not screen.busy)
+        assert chat.messages[-1]["content"] == "Once" and not screen.query(screens.Choice)
+
+    on_screen(lambda: chat, use)
+
+
+def test_the_program_can_be_left_while_the_screen_asks(monkeypatch: pytest.MonkeyPatch):
+    screen = Talk(
+        SimpleNamespace(think="off", context=1000),
+        lambda: Chat(f"Once{LOOP}", think="off", most=1000, context=9000),
+    )
+
+    def run() -> None:
+        async def use() -> None:
+            async with screen.run_test() as pilot:
+                screen.question.insert("Go")
+                await pilot.press("enter")
+                await until(lambda: screen.query(screens.Choice))
+
+        asyncio.run(use())
+
+    monkeypatch.setattr(screen, "run", run)
+    screen.talk()
+    assert screen.chat.engine.closed.is_set()
+
+
+def test_the_terminal_asks_too(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]):
+    monkeypatch.setattr(builtins, "input", lambda _: "b")
+    for tty in (True, False):
+        monkeypatch.setattr(sys.stdin, "isatty", lambda tty=tty: tty)
+        monkeypatch.setattr(sys.stdout, "isatty", lambda tty=tty: tty)
+        chat = Chat(f"Once{LOOP}", " more", think="off", most=1000, context=9000)
+        cli.say(chat, [], "Go")
+        assert chat.messages[-1]["content"] == ("Once more" if tty else "Once")
+        assert ("Once more" in capsys.readouterr().out) == tty
 
 
 def test_an_answer_that_is_stopped_is_kept_as_far_as_it_came():
@@ -204,7 +464,12 @@ def test_a_script_can_ask_a_question_a_line(
     class Noted(Chat):
         def __init__(self, args: Any, folder: Path):
             super().__init__()
+            self.args.turbo = "on"
+            self.engine.turbo = SimpleNamespace(experts=8)
             chats.append(self)
+
+        def tune(self) -> None:
+            self.engine.turbo = SimpleNamespace(experts=8) if self.args.turbo == "on" else None
 
         def ask(self, files: list[str], question: str) -> Iterator[tuple[str, str]]:
             asked.append((self.effort, question))
@@ -212,6 +477,8 @@ def test_a_script_can_ask_a_question_a_line(
 
     lines = iter(
         [
+            "/continue",
+            "/clear",
             "Hi",
             "",
             "/think off",
@@ -220,6 +487,9 @@ def test_a_script_can_ask_a_question_a_line(
             "/think hard",
             "/think  xhigh ",
             "/th?",
+            "/turbo off",
+            "/turbo",
+            "/turbo maybe",
             "/exit",
             "No",
         ]
@@ -239,9 +509,12 @@ def test_a_script_can_ask_a_question_a_line(
     monkeypatch.setattr(sys.stdin, "isatty", lambda: False)
     cli.main()
     assert asked == [("low", "Hi"), ("off", "Why?"), ("xhigh", "/th?")] and len(chats) == 1
-    out = capsys.readouterr().out
+    out, told = capsys.readouterr()
+    assert told == "turbo mode on\n"
+    assert "on the screen only" in out and "A new conversation." in out
     assert out.count("Thinking: off") == 2 and out.count("Thinking: xhigh") == 1
     assert "must be one of: off, low, high, xhigh" in out
+    assert out.count("turbo mode off") == 2 and "must be one of: on, off" in out
 
 
 # The screen
@@ -303,6 +576,27 @@ def test_the_screen_shows_question_thoughts_and_answer():
     )
 
 
+def test_a_drawing_is_shown_while_it_is_written_and_its_code_folded():
+    svg = '<svg viewBox="0 0 20 10">_<rect width="20" height="10" fill="red"/>_' + "<g/>_" * 20
+    chat = Slow(f"</think>Look:\n```svg\n{svg}</svg>_\n```\n_That was it.", think="low")
+
+    async def use(screen: Talk, pilot: Any) -> None:
+        screen.question.insert("Draw")
+        await pilot.press("enter")
+        await until(lambda: screen.query(Sketch) and screen.query_one(Canvas).strips)
+        assert screen.busy and not screen.query_one(Sketch).box.collapsed
+        await until(lambda: not screen.busy)
+        sketch = screen.query_one(Sketch)
+        assert sketch.box.collapsed and sketch.code == svg.replace("_", "") + "</svg>"
+        assert [m.source.strip() for m in screen.query(Markdown)] == ["Look:", "That was it."]
+        colours = {str(s.style) for strip in screen.query_one(Canvas).strips for s in strip}
+        assert colours == {"#ff0000 on #ff0000"}
+        assert sketch.canvas.size.height == len(sketch.canvas.strips) > 3
+        assert "```svg" in screen.record[-1]  # what stays in the terminal has the code
+
+    on_screen(lambda: chat, use)
+
+
 def test_keys_of_the_question():
     async def use(screen: Talk, pilot: Any) -> None:
         q = screen.question
@@ -341,6 +635,8 @@ def test_an_answer_can_be_stopped_and_the_next_question_waits(key: str):
         screen.question.insert("Go")
         await pilot.press("enter")
         await until(lambda: chat.count > 5)
+        await until(lambda: "Digging" in say(screen, ".quiet"))
+        await until(lambda: "tokens/s" in say(screen, ".quiet"))
         screen.question.insert("next")
         await pilot.press("enter")  # not now: it stays there
         assert screen.question.text == "next" and len(screen.record) == 1
@@ -534,6 +830,65 @@ def test_think_changed_in_the_settings_counts_in_the_conversation(
         while top.here != "think":
             await pilot.press("down")
         await pilot.press("right", "escape")
-        await until(lambda: chat.effort == "high")
+        await until(lambda: chat.effort == "xhigh")
+
+    on_screen(lambda: chat, use)
+
+
+def test_the_screen_says_whether_turbo_mode_is_on(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path))
+    (tmp_path / "dotori").mkdir()
+    (tmp_path / "dotori/settings.json").write_text('{"turbo": "on"}')
+    chat = Chat("Yes", "Yes")
+    chat.args.turbo = "on"
+    engine = chat.engine
+    engine.turbo = SimpleNamespace(experts=8)
+
+    def tune() -> None:  # in the thread of the model
+        engine.turbo = SimpleNamespace(experts=5) if chat.args.turbo == "on" else None
+
+    monkeypatch.setattr(chat, "tune", tune)
+
+    async def use(screen: Talk, pilot: Any) -> None:
+        screen.args = chat.args
+
+        def notes() -> list[str]:
+            return [str(n.render()) for n in screen.query(".note").results(Static)]
+
+        async def switch() -> None:
+            screen.question.insert("/settings")
+            await pilot.press("enter")
+            await pilot.pause()
+            top: Any = screen.screen
+            while top.here != "turbo":
+                await pilot.press("down")
+            await pilot.press("right", "escape")
+
+        await until(lambda: notes() == ["turbo mode on"])
+        await until(lambda: screen.question.border_title == "turbo mode on")
+        await switch()
+        await until(lambda: notes()[-1] == "turbo mode off")
+        await until(lambda: not screen.question.border_title)
+        await switch()
+        await until(lambda: notes()[-1].startswith("turbo mode on, with 8 experts"))
+        engine.matrices = Path("better.safetensors")
+        await until(lambda: notes()[-1] == "turbo mode on")
+        screen.question.insert("/turbo off")
+        await pilot.press("enter")
+        await until(lambda: notes()[-1] == "turbo mode off" and not screen.question.border_title)
+        for command, note in (
+            ("/turbo", "turbo mode off"),
+            ("/turbo off", "turbo mode off"),
+            ("/turbo maybe", "must be one of: on, off"),
+        ):
+            before = len(notes())
+            await ask(screen, pilot, command)
+            await until(lambda before=before: len(notes()) == before + 1)
+            assert notes()[-1] == note
+        await ask(screen, pilot, "/turbo on")
+        await until(lambda: notes()[-1] == "turbo mode on")
+        assert engine.read == []  # none of it was a question
+        engine.trouble = "it failed"
+        await until(lambda: notes()[-1].endswith("stops at every layer: it failed"))
 
     on_screen(lambda: chat, use)

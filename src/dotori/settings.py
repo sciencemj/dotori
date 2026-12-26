@@ -25,7 +25,14 @@ class Setting:
 
 GROUPS = {
     "Model and memory": {
-        "model": Setting("", "Model folder", "folder of the model (else: download, 32 GB)"),
+        "model": Setting("", "Model folder", "folder of the model (else: download, 34 GB)"),
+        "matrices": Setting(
+            "",
+            "Calibrated matrices",
+            "better versions of the matrices that every word uses; they take the place of those of "
+            "the model. They come with the download. With a model folder of your own, name the "
+            "file (.safetensors) here. off: the matrices of the model",
+        ),
         "pool_gb": Setting(
             4.5,
             "Memory for experts",
@@ -55,12 +62,65 @@ GROUPS = {
             "on",
             "GPU at full speed",
             "keep the GPU at full speed: answers come about a fifth faster and take about twice "
-            "the energy. Rests on battery",
+            "the energy. Rests on battery. Turbo mode does not need it for the words of an answer",
+            ("on", "off"),
+        ),
+        "turbo": Setting(
+            "off",
+            "Turbo mode",
+            "make the words of an answer come faster, in the ways that `Turbo mode in detail` "
+            "lists. In our tests the answers were as good as without it",
+            ("on", "off"),
+        ),
+    },
+    "Turbo mode in detail": {
+        "turbo_nonstop": Setting(
+            "on",
+            "GPU never stops",
+            "in turbo mode: give the GPU all 40 layers at once, so that it does not stop at each "
+            "to say which experts it needs. The answers stay the same",
+            ("on", "off"),
+        ),
+        "turbo_nearby": Setting(
+            "on",
+            "Prefer what is here",
+            "in turbo mode: experts that are in memory count a little more when they are chosen, "
+            "so that fewer come from the SSD. An answer then depends a little on what was said "
+            "before it",
+            ("on", "off"),
+        ),
+        "turbo_short": Setting(
+            "on",
+            "Short list of guesses",
+            "in turbo mode: guess the next words only among the most common ones and all Korean "
+            "ones. The answers stay the same",
+            ("on", "off"),
+        ),
+        "turbo_experts": Setting(
+            "5",
+            "Experts for a word",
+            "in turbo mode: how many experts of a layer work on a word of an answer. The model was "
+            "trained with 8. Fewer are faster, and count only with the calibrated matrices: with "
+            "both, 5 answered as well as 8 without. Questions are always read with 8",
+            ("5", "6", "8"),
+        ),
+        "turbo_trims": Setting(
+            "on",
+            "Small savings",
+            "in turbo mode: start the GPU sooner, and guess the experts of the next layer with "
+            "smaller numbers. The answers stay the same",
             ("on", "off"),
         ),
     },
     "Answers": {
-        "think": Setting("low", "Thinking", "how long to think before an answer", THINK),
+        "think": Setting("high", "Thinking", "how long to think before an answer", THINK),
+        "keep_thoughts": Setting(
+            "on",
+            "Remember thoughts",
+            "in a conversation: the model sees what it thought before its earlier answers, as Qwen "
+            "recommends. That fills the conversation sooner; the oldest are then left out first",
+            ("on", "off"),
+        ),
     },
     "Server": {
         "host": Setting(
@@ -83,7 +143,7 @@ GROUPS = {
     },
     "Advanced": {
         "max_tokens": Setting(
-            8192,
+            32768,
             "Longest answer",
             "longest answer in tokens, with thoughts",
             low=1,
@@ -106,6 +166,21 @@ GROUPS = {
             high=1,
         ),
         "top_k": Setting(20, "Top k", "choose only among this many words; 0: no limit", high=1000),
+        "floor": Setting(
+            None,
+            "Least likely word",
+            "never choose a word less likely than this, unless all are. auto: 10 when you write "
+            "Korean, where English words slip in otherwise, or else 0",
+            high=100,
+            unit="%",
+        ),
+        "repeats": Setting(
+            "on",
+            "Endless repetition",
+            "notice when an answer only repeats itself. A conversation then asks what to do; the "
+            "server ends the answer",
+            ("on", "off"),
+        ),
         "kv_bits": Setting(
             "8",
             "Exactness of memory",
@@ -116,6 +191,7 @@ GROUPS = {
         ),
     },
 }
+FOLDED = "Turbo mode in detail", "Server", "Advanced"  # on the screen, until they are opened
 SETTINGS = {name: s for group in GROUPS.values() for name, s in group.items()}
 # of 0.2.0; who still has it is told so, and all goes on
 OLD = "max_prompt is no longer a setting and is ignored; context is the longest conversation"
@@ -129,11 +205,13 @@ def check(name: str, value: Any) -> Any:
             raise ValueError(f"must be one of: {', '.join(s.choices)}")
         return text
     if isinstance(s.default, str):
-        if name == "model" and text:
+        if name in ("model", "matrices") and text not in ("", "off"):
             if not Path(text).expanduser().exists():  # as a terminal writes a folder dropped there
                 text = re.sub(r"\\(.)", r"\1", text.strip("'\""))
             text = str(Path(text).expanduser().absolute())
-            if not Path(text, "experts.bin").is_file():
+            if name == "matrices" and not (text.endswith(".safetensors") and Path(text).is_file()):
+                raise ValueError("must be off or a file with matrices (.safetensors)")
+            if name == "model" and not Path(text, "experts.bin").is_file():
                 raise ValueError("must be a folder with the model (experts.bin)")
         if name == "host":
             try:
@@ -160,6 +238,12 @@ def sampling(values: Any, thinking: bool) -> tuple[float, float]:
     advice = (1.0, 0.95) if thinking else (0.7, 0.8)  # of Qwen's model card
     given = (values.temperature, values.top_p)
     return tuple(a if g is None else g for g, a in zip(given, advice, strict=True))
+
+
+def floor(values: Any, korean: bool) -> float:
+    """How likely a word must be to be chosen, from 0 to 1."""
+    # Of 5 to 30%, 10 left the fewest foreign words: with more, there is often no word that likely.
+    return (10 * korean if values.floor is None else values.floor) / 100
 
 
 def memory(values: dict[str, Any]) -> tuple[float, float]:
@@ -226,7 +310,7 @@ def shown(name: str, value: Any) -> str:
     if value is None:
         return "auto"
     if value == "":
-        return {"model": "download", "api_key": "none"}[name]
+        return {"model": "download", "matrices": "download", "api_key": "none"}[name]
     if name == "api_key":
         return "set (hidden)"
     if unit := SETTINGS[name].unit:
