@@ -128,9 +128,13 @@ def test_a_pass_that_went_wrong_is_made_again(
 def test_after_three_failures_in_a_row_it_goes_on_with_stops(guessing: Engine):
     guessing.tune(SAME)
     words, _ = answer(guessing, random(50))
-    spoil(guessing, lambda n: n > 4)
-    assert answer(guessing, random(50))[0] == words
-    assert guessing.spent["again"] == 3 and not guessing.nonstop and guessing.trouble
+    for _ in range(2):  # also when it was turned on again
+        spoil(guessing, lambda n: n > 4)
+        guessing.spent.clear()
+        assert answer(guessing, random(50))[0] == words
+        assert guessing.spent["again"] == 3 and not guessing.nonstop and guessing.trouble
+        guessing.tune(SAME)
+        assert guessing.nonstop and not guessing.trouble
 
 
 def test_what_the_ssd_cannot_read_is_an_error(guessing: Engine, tmp_path: Path):

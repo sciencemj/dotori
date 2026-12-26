@@ -1,5 +1,5 @@
 """How fast are the words, and where does the time go?   run.sh bench.py [words] [attribute=a,b]
-With an attribute of the engine (as `guess=True,False`) both ways take turns, a whole answer each."""
+With an attribute of the engine (as `guess=True,False` or `turbo=None,Turbo()`) both ways take turns, a whole answer each."""
 
 import os
 import sys
@@ -11,6 +11,7 @@ import mlx.core as mx
 from mlx_lm.utils import load_tokenizer
 
 from dotori.engine import Engine
+from dotori.turbo import Turbo
 
 MODEL = Path(os.environ["QWEN4_MODEL"])  # the folder pack.py was run on
 
@@ -30,9 +31,11 @@ def peak_gb() -> float:
 if __name__ == "__main__":
     count = int(sys.argv[1]) if len(sys.argv) > 1 else 100
     what, ways = sys.argv[2].split("=") if len(sys.argv) > 2 else ("", "None")
-    engine, tok, texts = Engine(MODEL), load_tokenizer(MODEL), {}
+    engine, tok, texts = Engine(MODEL, turbo=Turbo() if what == "turbo" else None), load_tokenizer(MODEL), {}
     for way in map(eval, ways.split(",")):
-        if what:
+        if what == "turbo":
+            engine.tune(way)
+        elif what:
             setattr(engine, what, way)
         for name, text in PROMPTS.items():
             ids = tok.apply_chat_template([{"role": "user", "content": text}], add_generation_prompt=True, enable_thinking=False)

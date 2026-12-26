@@ -477,7 +477,7 @@ class Engine:
                 self.stop_nonstop(f"it cannot be loaded ({error})")
 
     def stop_nonstop(self, trouble: str = "") -> None:
-        self.trouble = trouble
+        self.trouble, self.failures = trouble, 0
         if self.nonstop:
             self.nonstop.give()
             self.nonstop.close()
