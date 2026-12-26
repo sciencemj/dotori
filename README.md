@@ -138,8 +138,8 @@ With `draft` off it is 0.5 GB less, and `pool_gb` counts one to one.
 
 ### Turbo mode
 
-It makes the words of an answer come faster, and is on unless you set `turbo` to `off`; dotori says `turbo mode on` when it
-starts. Prompts are read as without it. Under "Turbo mode in detail" each part has a switch of its own.
+It makes the words of an answer come faster, and is on unless you set `turbo` to `off`; the frame around the question says
+`turbo mode on`. Prompts are read as without it. Under "Turbo mode in detail" each part has a switch of its own.
 
 ![Two time lines of the GPU while it makes one word. Without turbo mode it stops in every layer between choosing the experts and running 8 of them, and some come from the SSD. With turbo mode it does not stop, runs 5 experts, nearly all of them from memory, and guesses the next words faster. That gives 1.6 to 2.1 times the words a second.](https://raw.githubusercontent.com/sciencemj/dotori/main/assets/turbo.en.svg)
 
@@ -151,7 +151,7 @@ The numbers in the picture are those of the table:
 | 2 | `turbo_nearby` | on | experts in memory count a little more when a layer chooses, so fewer come from the SSD | a little different |
 | 3 | `turbo_short` | on | guesses at the next words come from the 40,960 most common words and all Korean ones | the same |
 | 4 | `turbo_trims` | on | the GPU starts sooner, and the next layer's experts are guessed with smaller numbers | the same |
-| 5 | `turbo_experts` | 5 | how many experts of a layer work on a word: 5, 6 or 8. The model was trained with 8 | different below 8 |
+| 5 | `turbo_experts` | 5 | how many experts of a layer work on a word: 5, 6 or 8. The model was trained with 8, and without the [matrices](#calibrated-matrices) all 8 work | different below 8 |
 
 "The same" is apart from rounding. With `turbo_nearby` an answer also depends a little on what was said before it, because that
 decides which experts are in memory. With `--turbo-nearby off` it does not.
@@ -200,8 +200,9 @@ With [turbo mode](#turbo-mode) and the [calibrated matrices](#calibrated-matrice
 | summary of a text of 8,000 tokens | 25.5 | 40.6 | +59% |
 
 Reading a question takes as long as before. With it, whole answers came 1.6 times as fast, and the summary 1.2 times.
-The most memory was 7.6 GB instead of 7.8 in all of this, and 7.3 for short questions. A word takes 0.22 J instead of 0.32 on
-power; on battery, where the [steady clock](#how-it-works) rests, 0.18 without turbo mode. Whether the screen of the Mac stays
+The most memory was 7.6 GB instead of 7.8 in all of this, and 7.3 for short questions. A word takes 0.22 J instead of 0.32.
+Without turbo mode and without the [steady clock](#how-it-works), which rests on battery, it takes 0.18: so on battery turbo
+mode probably costs more energy, but that was not measured there. Whether the screen of the Mac stays
 as smooth was not measured.
 
 All that follows is older and without turbo mode.
@@ -258,7 +259,8 @@ ago, so they are still in memory:
 
 ![A field of 10,240 dots, one for each expert: 40 layers down, 256 experts across. All are on the SSD, 18 GB. The 2,543 used last are lit, they are in memory too, 4.5 GB. The brightest are the 8 in every layer that this token uses.](https://raw.githubusercontent.com/sciencemj/dotori/main/assets/experts.en.svg)
 
-The GPU has to stop at each of the 40 layers to say which experts it needs. These things keep that short:
+Without [turbo mode](#turbo-mode) the GPU has to stop at each of the 40 layers to say which experts it needs. These things keep
+that short; [below](#without-stops) is what turbo mode does instead. The numbers are from without it:
 
 - **A pool of 4.5 GB** holds the 2,543 experts used last, out of 10,240. Most of what a token needs is there.
 - **Guessing one layer ahead.** While a layer runs, the choice of the next one is guessed, and what is clear of it is
@@ -273,7 +275,8 @@ The GPU has to stop at each of the 40 layers to say which experts it needs. Thes
 - **Straight into the GPU's memory.** Each expert is one piece in the file, and is read past the system's cache right
   into its place in the pool.
 - **A steady clock.** macOS slows the GPU down in the tiny gaps between two layers. A helper thread keeps it busy with
-  a very small task. That makes answers about a fifth faster and takes about twice the energy, so it rests on battery.
+  a very small task. That makes answers about a fifth faster and takes about twice the energy, so it rests on battery,
+  and while turbo mode writes, which has no such gaps.
   `Engine(folder, fast_gpu=False)` turns it off.
 
 This is how they play together in one layer, here when 2 of its 8 experts are not in the pool:
