@@ -30,6 +30,7 @@ dotori "하늘은 왜 파래?"           # 질문 하나
 dotori --think off                # 생각하지 않고 바로 답하기: off, low, high(기본), xhigh
 dotori --model ~/models/qwen4     # 직접 받은 모델 폴더
 dotori serve                      # OpenAI 방식 API 서버(아래 참고)
+dotori pi                         # 코딩 에이전트 pi를 이 모델로 쓰기(아래 참고)
 dotori settings                   # 설정 화면
 dotori setup                      # 처음에 물은 것을 다시 차례로 정하기
 ```
@@ -112,6 +113,47 @@ for chunk in client.chat.completions.create(model="qwen4-35b-a3b", messages=ques
 - **이 Mac에서만 접속:** 웹 페이지도 쓸 수 없습니다. 다른 기기에서 쓰려면 `host`와 `api_key`를 정하세요. 통신은 암호화하지
   않습니다.
 
+## 코딩 에이전트 pi
+
+[pi](https://pi.dev)는 실행한 폴더에서 코드를 읽고, 고치고, 실행하는 코딩 에이전트입니다. pi를 설치해 두었다면 명령 하나로 모델을
+열고 pi를 시작합니다.
+
+```bash
+dotori pi
+dotori --turbo on pi --continue   # `pi` 앞은 dotori의 옵션, 뒤는 pi에 넘길 옵션과 질문
+```
+
+모델은 pi를 쓰는 동안만 켜져 있습니다. `dotori serve`가 이미 켜져 있으면 그 서버를 쓰고, pi를 끝내도 끄지 않습니다. 대화 길이와
+생각 정도는 dotori의 [설정](#설정)을 따르고, 생각 정도는 pi의 `/thinking`으로 바꿀 수 있습니다. pi의 설정 파일은 고치지 않습니다.
+그래서 `pi`만 실행하면 이 모델이 없습니다. 지난 대화는 `dotori pi --session ...`이나 `dotori pi --continue`로 이어 가세요. 서버가
+남기는 말은 `~/.local/state/dotori/pi.log`에 있습니다. 사진을 쓰려면 `dotori[pictures]`로 설치하세요. pi는 남은 자리가 16,000토큰보다
+적어지면 대화를 요약하므로 `context`는 32,000 이상으로 두세요.
+
+pi의 모델 목록에 늘 넣어 두고 싶으면 `dotori serve`를 직접 켜고 `~/.pi/agent/models.json`에 아래 내용을 넣은 뒤 `/model`로 고르세요.
+`contextWindow`에는 dotori의 `context`를 적습니다. `api_key`를 정했다면 `apiKey`에 적습니다.
+
+```json
+{
+  "providers": {
+    "dotori": {
+      "baseUrl": "http://127.0.0.1:8435/v1",
+      "api": "openai-completions",
+      "apiKey": "none",
+      "models": [
+        {
+          "id": "qwen4-35b-a3b",
+          "reasoning": true,
+          "thinkingLevelMap": { "off": "none", "minimal": null, "medium": null, "xhigh": "xhigh" },
+          "input": ["text", "image"],
+          "contextWindow": 64000,
+          "maxTokens": 32768
+        }
+      ]
+    }
+  }
+}
+```
+
 ## 설정
 
 `dotori settings`를 실행하면 화살표 키와 Enter로 모델 폴더, 메모리, 생각 정도, 답 고르는 방식, 서버를 바꿀 수 있습니다. 항목마다 무엇에 쓰는지 옆에 나옵니다.
@@ -176,7 +218,8 @@ uvx hf download sciencemj/Qwen4-35B-A3B-4bit-dotori-16GB-Mac matrices.safetensor
 dotori --model ~/models/qwen4 --matrices matrices.safetensors
 ```
 
-`serve`, `settings`, `setup`은 한 단어만 썼을 때 명령입니다. 모델에게 그 단어를 물으려면 물음표나 다른 말을 붙이세요.
+`serve`, `settings`, `setup`은 한 단어만 썼을 때 명령입니다. 모델에게 그 단어를 물으려면 물음표나 다른 말을 붙이세요. `pi`는 첫
+단어이면 늘 명령입니다. `pi`로 시작하는 질문은 따옴표로 묶으세요.
 
 ## 속도
 

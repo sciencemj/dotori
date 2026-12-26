@@ -14,7 +14,7 @@ import traceback
 import uuid
 from collections.abc import Callable, Iterable, Iterator
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import closing
+from contextlib import closing, contextmanager
 from dataclasses import dataclass, field
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from ipaddress import ip_address
@@ -731,8 +731,9 @@ def whole(deltas: Iterable[dict[str, Any]]) -> dict[str, Any]:
     return message
 
 
-def serve(args: Any) -> None:
-    """Runs until Ctrl-C."""
+@contextmanager
+def opened(args: Any) -> Iterator[Server]:
+    """The server with its model, ready for `serve_forever`."""
     from mlx_lm.utils import load_tokenizer
 
     from dotori.cli import get_sight, model_folder, turbo_mode
@@ -763,12 +764,20 @@ def serve(args: Any) -> None:
     )
     if server.brain.engine.turbo:
         print(turbo_mode(server.brain.engine), flush=True)
-    key = "your API key" if args.api_key else "any API key"
-    print(f"Ready: base URL http://{args.host}:{args.port}/v1, {key}. Ctrl-C ends.", flush=True)
     try:
-        server.serve_forever()
-    except KeyboardInterrupt:
-        print("\nClosing ...")
+        yield server
     finally:
         server.server_close()
         server.brain.close()
+
+
+def serve(args: Any) -> None:
+    """Runs until Ctrl-C."""
+    with opened(args) as server:
+        key = "your API key" if args.api_key else "any API key"
+        url = f"http://{args.host}:{args.port}/v1"
+        print(f"Ready: base URL {url}, {key}. Ctrl-C ends.", flush=True)
+        try:
+            server.serve_forever()
+        except KeyboardInterrupt:
+            print("\nClosing ...")

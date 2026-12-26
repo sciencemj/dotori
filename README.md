@@ -32,6 +32,7 @@ dotori "Why is the sky blue?"     # one question
 dotori --think off                # answer at once: off, low, high (default), xhigh
 dotori --model ~/models/qwen4     # a folder you downloaded yourself
 dotori serve                      # a server with an OpenAI-style API, see below
+dotori pi                         # the coding agent pi with this model, see below
 dotori settings                   # a screen to change the settings for good
 dotori setup                      # the first questions again, step by step
 ```
@@ -152,6 +153,47 @@ for chunk in client.chat.completions.create(model="qwen4-35b-a3b", messages=ques
 - **Only this Mac can reach it,** and web pages cannot. For other machines set `host` and an `api_key`; the connection is
   not encrypted.
 
+## The coding agent pi
+
+[pi](https://pi.dev) reads, writes and runs code in the folder where you start it. With pi installed, one command opens the
+model and starts pi with it:
+
+```bash
+dotori pi
+dotori --turbo on pi --continue   # before `pi`: flags of dotori; behind it: options and questions for pi
+```
+
+The model is there as long as pi runs. If a `dotori serve` runs already, pi uses that one and leaves it running. How long a
+conversation may get and how long the model thinks come from the [settings](#settings) of dotori; `/thinking` in pi changes the
+latter. The files of pi stay as they are, so pi by itself does not know this model: go on with an earlier session by
+`dotori pi --session ...` or `dotori pi --continue`. What the server has to say is in `~/.local/state/dotori/pi.log`. Pictures
+need `dotori[pictures]`. pi sums up a conversation when less than 16,000 tokens are left, so keep `context` at 32,000 or more.
+
+To have the model in pi's own list instead, start `dotori serve` yourself and add this to `~/.pi/agent/models.json`. Then
+choose it with `/model`. `contextWindow` is the `context` of dotori, and `apiKey` its `api_key` if you set one:
+
+```json
+{
+  "providers": {
+    "dotori": {
+      "baseUrl": "http://127.0.0.1:8435/v1",
+      "api": "openai-completions",
+      "apiKey": "none",
+      "models": [
+        {
+          "id": "qwen4-35b-a3b",
+          "reasoning": true,
+          "thinkingLevelMap": { "off": "none", "minimal": null, "medium": null, "xhigh": "xhigh" },
+          "input": ["text", "image"],
+          "contextWindow": 64000,
+          "maxTokens": 32768
+        }
+      ]
+    }
+  }
+}
+```
+
 ## Settings
 
 `dotori settings` opens a screen where the arrow keys and Enter change the model folder, memory, thinking, sampling
@@ -220,6 +262,7 @@ dotori --model ~/models/qwen4 --matrices matrices.safetensors
 ```
 
 `serve`, `settings` and `setup` are commands only as a single word: to ask the model about one, add a word or a question mark.
+`pi` is one whenever it is the first word: put a question that begins with it in quotes.
 
 ## How fast
 

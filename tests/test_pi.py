@@ -1,0 +1,119 @@
+"""`dotori pi` with a stand-in for pi that tells what it got and asks the server a question."""
+
+import json
+import sys
+from collections.abc import Iterator
+from contextlib import contextmanager
+from pathlib import Path
+from types import SimpleNamespace
+from typing import Any
+
+import pytest
+
+pytest.importorskip("mlx.core")
+from test_server import Engine, Tokenizer, end, start  # noqa: E402
+
+from dotori import cli, pi, settings  # noqa: E402
+from dotori.cli import arguments, for_pi  # noqa: E402
+from dotori.server import Brain, Server  # noqa: E402
+
+PI = """#!{python}
+import json, os, sys, urllib.request
+given = sys.argv[1:]
+code = open(given[given.index("--extension") + 1]).read()
+before, after = 'export default (pi) => pi.registerProvider("dotori", ', ");\\n"
+assert code.startswith(before) and code.endswith(after)
+provider = json.loads(code[len(before):-len(after)])
+model, key = provider["models"][0]["id"], os.environ[provider["apiKey"][1:]]
+body = {{"model": model, "messages": [{{"role": "user", "content": "Hi"}}]}}
+head = {{"Content-Type": "application/json", "Authorization": "Bearer " + key}}
+url = provider["baseUrl"] + "/chat/completions"
+ask = urllib.request.Request(url, json.dumps(body).encode(), head)
+with urllib.request.urlopen(ask) as answer:
+    kind = json.load(answer)["object"]
+json.dump([given, provider, kind], open({out!r}, "w"))
+print("on the screen", file=sys.stderr)
+sys.exit(3)
+"""
+
+
+@pytest.fixture
+def fake(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """Where the stand-in for pi writes what it got."""
+    out, program = tmp_path / "got.json", tmp_path / "bin/pi"
+    program.parent.mkdir()
+    program.write_text(PI.format(python=sys.executable, out=str(out)))
+    program.chmod(0o755)
+    monkeypatch.setenv("PATH", str(program.parent), prepend=":")
+    return out
+
+
+def of(**changed: Any) -> Any:
+    values = {name: s.default for name, s in settings.SETTINGS.items()}
+    return SimpleNamespace(**(values | {"rest": []} | changed))
+
+
+def test_what_is_for_pi_and_what_for_dotori():
+    assert for_pi(["pi"]) == ([], [])
+    given = ["--turbo", "on", "--pool-gb=3", "pi", "--continue", "pi", "--think", "x"]
+    assert for_pi(given) == (["--turbo", "on", "--pool-gb=3"], ["--continue", "pi", "--think", "x"])
+    for no in (["what", "is", "pi"], ["--think", "low"], [], ["--", "pi"], ["--api-key", "pi"]):
+        assert for_pi(no) == (no, None)
+    args = arguments(["--turbo", "on", "pi", "-c", "--thinking", "low"])
+    assert (args.command, args.turbo, args.rest) == ("pi", "on", ["-c", "--thinking", "low"])
+    assert arguments(["--", "pi"]).command == "chat"
+
+
+def test_the_server_runs_as_long_as_pi(
+    fake: Path, monkeypatch: pytest.MonkeyPatch, capfd: pytest.CaptureFixture[str]
+):
+    servers: list[Server] = []
+
+    @contextmanager
+    def opened(args: Any) -> Iterator[Server]:
+        server = Server(args)
+        args.port = server.server_port
+        server.brain = Brain(Engine, Tokenizer(), args)
+        servers.append(server)
+        yield server
+        server.server_close()
+        server.brain.close()
+
+    monkeypatch.setattr(pi, "opened", opened)
+    monkeypatch.setattr(pi, "there", lambda _: False)
+    args = of(port=0, api_key="$secret", context=5000, think="high", rest=["-p", "Fix it"])
+    assert pi.run(args) == 3
+    given, provider, kind = json.loads(fake.read_text())
+    assert given[2:] == ["--model", "dotori/qwen4-35b-a3b", "--thinking", "high", "-p", "Fix it"]
+    assert kind == "chat.completion" and "$secret" not in json.dumps(provider)
+    model = provider["models"][0]
+    assert (model["contextWindow"], model["maxTokens"]) == (5000, 5000)
+    assert model["thinkingLevelMap"]["off"] == "none"
+    assert not Path(given[1]).exists() and servers[0].brain.engine.closed
+    # the screen is for pi: the server's lines are in a file
+    assert capfd.readouterr().err == "on the screen\n"
+    assert "tokens read" in (pi.history.folder().parent / "pi.log").read_text()
+
+
+def test_a_server_that_runs_already_is_used_and_left_alone(
+    fake: Path, capsys: pytest.CaptureFixture[str]
+):
+    server = start(Tokenizer(), Engine, api_key="k")
+    try:
+        args = of(port=server.server_port, api_key="k", host="0.0.0.0")
+        assert pi.there(args) and not pi.there(of(port=server.server_port, api_key="other"))
+        assert pi.run(args) == 3 and json.loads(fake.read_text())[2] == "chat.completion"
+        assert "Using the dotori that runs" in capsys.readouterr().out and pi.there(args)
+    finally:
+        end(server)
+    assert not pi.there(args)
+
+
+def test_without_pi_nothing_is_opened(monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.setenv("PATH", "/nowhere")
+    monkeypatch.setattr(sys, "argv", ["dotori", "pi"])
+    monkeypatch.setattr(sys, "platform", "darwin")
+    monkeypatch.setattr(cli.platform, "machine", lambda: "arm64")
+    monkeypatch.setattr(cli, "model_folder", lambda _: pytest.fail("opened"))
+    with pytest.raises(SystemExit, match="https://pi.dev"):
+        cli.main()
