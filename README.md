@@ -167,7 +167,7 @@ detail" each part has a switch of its own.
 
 **What it costs:** an answer is no longer exactly what the model with all 8 experts would say, and with "Prefer what is
 here" it depends a little on what was said before. In our tests that made answers no worse: on 482 questions turbo mode was
-as good as normal mode, and it put about as many foreign words into Korean answers (4.7 in 1,000 letters, against 5.0 with all
+about as good ([below](#calibrated-matrices)), and it put about as many foreign words into Korean answers (4.7 in 1,000 letters, against 5.0 with all
 8 experts and 7.2 in version 0.4.0). `--turbo-experts 8` stays closer to the model and is less fast.
 
 ![Two time lines of the GPU while it makes one word. Without turbo mode it stops in every layer between choosing the experts and running 8 of them, and some come from the SSD. With turbo mode it does not stop, runs 5 experts, nearly all of them from memory, and guesses the next words faster. That gives 1.6 to 2.1 times the words a second.](https://raw.githubusercontent.com/sciencemj/dotori/main/assets/turbo.en.svg)
@@ -183,15 +183,14 @@ The numbers in the picture are those of the table:
 | 5 | `turbo_experts` | 5 | how many experts of a layer work on a word: 5, 6 or 8. The model was trained with 8, and without the [matrices](#calibrated-matrices) all 8 work | different below 8 |
 
 "The same" is apart from rounding. With `turbo_nearby` an answer also depends a little on what was said before it, because that
-decides which experts are in memory, and wrong words slip in a little more often. With `--turbo-nearby off` neither is so.
+decides which experts are in memory. With `--turbo-nearby off` it does not.
 
 ### Calibrated matrices
 
 dotori also downloads a file with better versions of the matrices that every word uses, 1.6 GB, and takes them instead of
 those of the model, with and without turbo mode. They were rounded to 4 bits once more from
 Qwen's original, this time so that the errors cancel out on real texts. In turbo mode they make up for
-much of what fewer than 8 experts cost. With 5 experts these tests came out about the same. They ask for the likeliest words
-or use texts by others, so they do not show the wrong words named [above](#turbo-mode):
+much of what fewer than 8 experts cost. With 5 experts these tests came out about the same:
 
 | | `--turbo off --matrices off` | `--turbo on` |
 |---|---|---|
