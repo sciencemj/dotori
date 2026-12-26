@@ -5,7 +5,7 @@
 다람쥐는 도토리를 묻어 두고 필요한 것만 꺼내 먹습니다. 이 엔진은 큰 모델의 전문가를 SSD에 묻어 두고 필요한 것만 꺼내 씁니다.
 **D**isk-**O**ffloaded **T**ransformer, **O**n-demand **R**outed **I**nference.
 
-**Qwen4-35B-A3B**를 Apple Silicon Mac에서 **메모리 약 7.2GB**로 돌립니다. 속도는 초당 약 30토큰이고, [터보 모드](#터보-모드)를 켜면 40~60토큰입니다.
+**Qwen4-35B-A3B**를 Apple Silicon Mac에서 **메모리 약 7.2GB**로 돌립니다. 속도는 초당 약 25~30토큰이고, [터보 모드](#터보-모드)를 켜면 40~60토큰입니다.
 
 [English](README.md) · [Hugging Face 모델](https://huggingface.co/sciencemj/Qwen4-35B-A3B-4bit-dotori-16GB-Mac)
 
@@ -180,7 +180,10 @@ dotori --model ~/models/qwen4 --matrices matrices.safetensors
 
 ## 속도
 
-Mac 한 대(M5 16GB, 전원 연결)에서 잰 값입니다. 다른 칩이나 더 느린 SSD에서는 아직 재지 않았습니다.
+Mac 한 대에서 잰 값입니다. 14인치 MacBook Pro이고 M5(GPU 10코어), 메모리 16GB, SSD 512GB이며 전원을 연결했습니다.
+속도는 SSD와 메모리에 달려 있습니다. 이 Mac의 SSD는 전문가를 읽을 때 약 7GB/s가 나오고, 메모리는
+[애플 사양](https://support.apple.com/en-us/125405)으로 153GB/s입니다. 이보다 느린 Mac에서는 dotori도 더 느릴 것입니다. 다른 Mac에서는
+아직 재지 않았습니다.
 
 [터보 모드](#터보-모드)와 [보정한 행렬](#보정한-행렬)을 함께 쓸 때와 `--turbo off --matrices off`를 네 번 번갈아 잰 값입니다.
 기본값(행렬은 쓰고 터보 모드는 끔)의 속도는 첫 번째 칸과 비슷합니다. 다른 프로그램도 켜 두었습니다.

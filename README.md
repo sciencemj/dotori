@@ -5,7 +5,7 @@
 *Dotori* (도토리) is Korean for acorn. A squirrel buries its acorns and digs up only the ones it needs; this engine does
 that with the experts of a large model. **D**isk-**O**ffloaded **T**ransformer, **O**n-demand **R**outed **I**nference.
 
-Run **Qwen4-35B-A3B** on an Apple Silicon Mac in **about 7.2 GB of memory**, at about 30 tokens a second, or 40 to 60 in
+Run **Qwen4-35B-A3B** on an Apple Silicon Mac in **about 7.2 GB of memory**, at about 25 to 30 tokens a second, or 40 to 60 in
 [turbo mode](#turbo-mode).
 
 [한국어](https://github.com/sciencemj/dotori/blob/main/README.ko.md) · [Model on Hugging Face](https://huggingface.co/sciencemj/Qwen4-35B-A3B-4bit-dotori-16GB-Mac)
@@ -223,7 +223,10 @@ dotori --model ~/models/qwen4 --matrices matrices.safetensors
 
 ## How fast
 
-Measured on one Mac: M5, 16 GB, on power. Other chips and slower SSDs were not tried yet.
+Measured on one Mac: a 14-inch MacBook Pro with M5 (10 GPU cores), 16 GB of memory and an SSD of 512 GB, on power. The speed
+depends on the SSD and the memory: here the SSD gives about 7 GB/s when it reads experts, and the memory 153 GB/s by Apple's
+[specifications](https://support.apple.com/en-us/125405). Expect less from a Mac where they are slower; no other Mac was
+tried yet.
 
 [Turbo mode](#turbo-mode) with the [calibrated matrices](#calibrated-matrices) against `--turbo off --matrices off`.
 The default, `--turbo off` with the matrices, is about as fast as the first column. Four rounds in turns, with other programs open:
