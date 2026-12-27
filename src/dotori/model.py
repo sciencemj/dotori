@@ -16,6 +16,7 @@ import copy
 import math
 from collections.abc import Iterator
 from contextlib import contextmanager
+from itertools import pairwise
 from typing import Any
 
 import mlx.core as mx
@@ -95,6 +96,9 @@ def matrix(weights: dict[str, mx.array], *names: str) -> list[mx.array]:
     return out
 
 
+LONG = 4096  # rows; copying so many is worth a stop
+
+
 def grow(buffer: Any, used: int, new: mx.array) -> mx.array:
     """`new` written behind the `used` rows of the buffer (rows are the last axis but one; None if
     there is no buffer yet), with room for more."""
@@ -102,6 +106,8 @@ def grow(buffer: Any, used: int, new: mx.array) -> mx.array:
     if buffer is None or end > buffer.shape[-2]:
         room = mx.zeros((*new.shape[:-2], (end // 256 + 1) * 256 - used, new.shape[-1]), new.dtype)
         buffer = room if buffer is None else mx.concatenate([buffer[..., :used, :], room], axis=-2)
+        if used >= LONG:  # now, or the old buffers of all layers stay until the word is done
+            mx.eval(buffer)
     buffer[..., used:end, :] = new
     return buffer
 
@@ -183,7 +189,8 @@ class State:
 
 
 class Qwen4:
-    CUT = 512  # questions that choose their blocks at once
+    CUT = 512  # questions that are answered at once
+    CHOOSE = 128  # questions that choose their blocks at once
 
     def __init__(self, config: dict[str, Any], weights: dict[str, mx.array], kv_bits: int = 16):
         """`kv_bits`: how exactly keys and values are remembered. 16 is how they are made."""
@@ -557,24 +564,38 @@ class Qwen4:
                     )
                 )
             return mx.concatenate(out, axis=2)
-        k, v = self.kept(s[0], slice(n)), self.kept(s[1], slice(n))
-        # Not all questions at once: that takes 0.25 GB more after 56,000 tokens. The last piece
-        # gets the rest: MLX rounds differently for less than 512.
-        for a in range(0, max(S - self.CUT, 0) + 1, self.CUT):
-            b = a + self.CUT if a + 2 * self.CUT <= S else S
+        # One thing after the other: MLX holds all that a calculation needs on its way until the
+        # calculation is done, and that was 1.3 GB after 64,000 tokens.
+        mx.eval(keys, [a for a in s[:4] if a is not None])
+        rows: Any = []
+        # never one question alone: MLX rounds that differently
+        for a, b in pairwise([*range(0, S - 1, self.CHOOSE), S]):
             read, fits = choose(iq[:, :, a:b], n - S + a)
-            mask = mx.put_along_axis(
-                mx.zeros((1, b - a, n + 1), mx.bool_),
-                mx.where(fits, read, n),
-                mx.array(True),
-                axis=-1,
+            rows.append(mx.where(fits, read, n))
+            mx.eval(rows[-1])
+        rows = mx.concatenate(rows, axis=1)
+        # heads that share keys and values; for few questions that too would be rounded differently
+        apart = self.kv if S > self.CUT else 1
+        for i, mine in enumerate(mx.split(q, apart, axis=1)):
+            k, v = (
+                self.kept([mx.split(p, apart, axis=1)[i] for p in held], slice(n)) for held in s[:2]
             )
-            out.append(
-                mx.fast.scaled_dot_product_attention(
-                    q[:, :, a:b], k, v, scale=scale, mask=mask[:, None, :, :n]
+            mx.eval(k, v)
+            part: list[mx.array] = []
+            # The last piece gets the rest: MLX rounds differently for less than 512.
+            for a in range(0, max(S - self.CUT, 0) + 1, self.CUT):
+                b = a + self.CUT if a + 2 * self.CUT <= S else S
+                mask = mx.put_along_axis(
+                    mx.zeros((1, b - a, n + 1), mx.bool_), rows[:, a:b], mx.array(True), axis=-1
                 )
-            )
-        return mx.concatenate(out, axis=2)
+                part.append(
+                    mx.fast.scaled_dot_product_attention(
+                        mine[:, :, a:b], k, v, scale=scale, mask=mask[:, None, :, :n]
+                    )
+                )
+                mx.eval(part[-1])
+            out.append(mx.concatenate(part, axis=2))
+        return mx.concatenate(out, axis=1)
 
     def keep(self, held: list[mx.array] | None, n: int, new: mx.array) -> list[mx.array]:
         """Keys or values with the `new` ones behind the `n` before."""
