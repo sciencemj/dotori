@@ -247,7 +247,15 @@ class Pool:
         """Copy the most used experts of a desk to the pool, for the answer that follows.
         Then clear the desk."""
         copies, first = [], layer % 2 * self.experts
-        for e in experts[: (self.slots - 2 * self.experts) // self.layers]:
+        for load in self.desks[layer % 2].values():
+            load.ready.wait()  # a wrong read may still be writing here
+        # What the layer kept of the last piece makes room, or the experts of the next layers would
+        # have to: they were used longest ago, and are needed now.
+        most = experts[: (self.slots - 2 * self.experts) // self.layers]
+        for e in set(range(self.experts)).difference(most):
+            if (slot := self.where.pop((layer, e), None)) is not None:
+                self.free.append(slot)
+        for e in most:
             if (layer, e) in self.where:
                 self.where.move_to_end((layer, e))
                 continue
@@ -256,8 +264,6 @@ class Pool:
             self.where[layer, e] = slot
         for copy in copies:
             copy.ready.wait()
-        for load in self.desks[layer % 2].values():
-            load.ready.wait()  # a wrong read may still be writing here
         self.desks[layer % 2] = {}
 
     def here(self, layer: int) -> mx.array:
@@ -863,12 +869,11 @@ class Engine:
             pool.wait(layer, used)
         self.spent["ssd"] += now() - t
         order = np.argsort(flat, kind="stable")
-        back = np.empty_like(order)
-        back[order] = np.arange(len(order))
+        back = np.empty(len(order), np.uint32)
+        back[order] = np.arange(len(order), dtype=np.uint32)
         rows = x.reshape(S, 1, -1)[mx.array(order // top)]
         out = m.experts(rows, mx.array(where[flat[order]].astype(np.uint32)), bank, ordered=True)
-        out = out[mx.array(back)].reshape(1, S, top, -1)
-        out = (out * share[..., None]).sum(axis=-2).astype(x.dtype)
+        out = m.weigh(out, mx.array(back), share)
         if long:
             mx.eval(out)
             pool.keep(layer, used)

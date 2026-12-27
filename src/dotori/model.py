@@ -79,6 +79,24 @@ MEMORY: Any = mx.fast.metal_kernel(
 )
 
 
+# The answers of a token's experts, weighed and added up: x (rows, d), where each token's rows are,
+# their shares. In steps of its own MLX takes 0.2 GB on the way and as long as for the experts.
+# All is multiplied before anything is added: this rounds as MLX does.
+WEIGH: Any = mx.fast.metal_kernel(
+    name="qwen4_weigh",
+    input_names=["x", "rows", "share"],
+    output_names=["y"],
+    source="""
+        const uint d = thread_position_in_grid.x, t = thread_position_in_grid.y, D = x_shape[1];
+        float part[TOP], sum = 0;
+        for (uint i = 0; i < TOP; i++)
+            part[i] = float(x[rows[t * TOP + i] * D + d]) * share[t * TOP + i];
+        for (uint i = 0; i < TOP; i++) sum += part[i];
+        y[t * D + d] = T(sum);
+    """,
+)
+
+
 def times(x: mx.array, w: list[mx.array]) -> mx.array:
     return mx.quantized_matmul(x, *w, transpose=True, group_size=64, bits=4)
 
@@ -359,6 +377,19 @@ class Qwen4:
         w, s, b, down, down_s, down_b = bank
         gate, up = mx.split(mx.gather_qmm(x, w, s, b, **how), 2, axis=-1)
         return mx.gather_qmm(nn.silu(gate) * up, down, down_s, down_b, **how)
+
+    def weigh(self, x: mx.array, rows: mx.array, share: mx.array) -> mx.array:
+        """For many tokens: the answers x (rows, 1, d) of all experts, added up for each token by
+        its `share` (1, tokens, experts); `rows` says where they are."""
+        _, S, top = share.shape
+        return WEIGH(
+            inputs=[x.reshape(len(x), -1), rows, share.astype(mx.float32)],
+            template=[("T", x.dtype), ("TOP", top)],
+            grid=(x.shape[-1], S, 1),
+            threadgroup=(min(256, x.shape[-1]), 1, 1),
+            output_shapes=[(1, S, x.shape[-1])],
+            output_dtypes=[x.dtype],
+        )[0]
 
     def finish(self, c: list[mx.array]) -> mx.array:
         """The end of the layer before: its experts' answers go into the streams."""

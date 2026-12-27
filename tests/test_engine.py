@@ -305,6 +305,40 @@ def test_a_long_text_in_pieces_does_not_change_a_bit(tmp_path: Path, bits: int):
     engine.close()
 
 
+def test_adding_up_the_experts_answers_rounds_as_mlx_does(engine: qwen4_engine.Engine):
+    S, top, d = 300, 8, 512
+    rows = np.random.default_rng(6).permutation(S * top).astype(np.uint32)
+    x = mx.random.normal((S * top, 1, d), dtype=mx.bfloat16)
+    share = mx.softmax(mx.random.normal((1, S, top)), axis=-1)
+    apart = x[mx.array(rows)].reshape(1, S, top, d) * share[..., None]
+    want = apart.sum(axis=-2).astype(x.dtype)
+    assert (engine.model.weigh(x, mx.array(rows), share) == want).all()
+
+
+def test_a_long_text_does_not_read_again_what_the_pool_kept(
+    engine: qwen4_engine.Engine, monkeypatch: pytest.MonkeyPatch
+):
+    pool, reads, real = engine.pool, [0], os.preadv
+
+    def count(*a: Any) -> int:
+        reads[0] += 1
+        return real(*a)
+
+    monkeypatch.setattr(os, "preadv", count)
+    text = np.random.default_rng(7).integers(1, 256, 150 * 6).tolist()
+    each = (pool.slots - 2 * pool.experts) // pool.layers
+    assert each
+    state = engine.state()
+    for i in range(0, len(text), 150):
+        engine.read(text[i : i + 150], state, answer=False)
+        kept = [layer for layer, _ in pool.where]
+        assert all(kept.count(layer) == each for layer in range(pool.layers))
+    before = [*pool.where]
+    reads[0] = 0
+    engine.read(text[:150], state, answer=False)
+    assert reads[0] <= pool.layers * pool.experts - len(before)
+
+
 def test_with_half_the_bits_a_text_takes_about_half_the_memory(engine: qwen4_engine.Engine):
     text = np.random.default_rng(5).integers(1, 256, 1024).tolist()
     said: list[Any] = []
