@@ -331,11 +331,9 @@ def test_the_screen_asks_what_to_do_with_an_answer_that_repeats_itself():
         async def go() -> None:
             screen.question.insert("Go")
             await pilot.press("enter")
-            await until(lambda: screen.query(screens.Choice))
-            await pilot.pause()
+            await until(lambda: isinstance(screen.focused, screens.Choice))
 
         await go()
-        assert isinstance(screen.focused, screens.Choice)
         await pilot.press("enter")
         await until(lambda: not screen.busy)
         assert [m.source for m in screen.query(Markdown)] == ["Once more"]
