@@ -10,6 +10,7 @@ import time
 from collections import Counter
 from collections.abc import Callable, Collection, Iterable, Iterator
 from concurrent.futures import ThreadPoolExecutor
+from functools import lru_cache
 from pathlib import Path
 from queue import Empty, SimpleQueue
 from typing import Any
@@ -22,7 +23,8 @@ from rich.text import Text
 from textual import events
 from textual.app import App, ComposeResult
 from textual.binding import Binding
-from textual.containers import Container, Vertical, VerticalScroll
+from textual.containers import Container, Horizontal, Vertical, VerticalScroll
+from textual.geometry import Region
 from textual.message import Message
 from textual.screen import Screen
 from textual.strip import Strip
@@ -34,6 +36,7 @@ from textual.widgets.option_list import Option
 from dotori import history, settings
 from dotori.acorn import ACORN, COLOURS, FREE, INK, NEXT, NOW, PIXELS, SOFT, SOIL
 from dotori.drawing import Drawing, Parts, page
+from dotori.squirrel import A_SECOND, CHEER, HIGH, WIDE, Pose, paint, pose
 
 LIGHT = COLOURS["h"]
 SMALL = "▀", f"{COLOURS['c']} on {COLOURS['n']}"  # an acorn of one letter; the emoji is a chestnut
@@ -107,7 +110,7 @@ class Burrow[Result](Told, App[Result]):
     OptionList:focus > .option-list--option-highlighted {{
         background: {COLOURS["d"]}; color: {INK}; text-style: bold;
     }}
-    .-wide #list {{ width: 43; }}
+    .-wide #list, .-broad #list {{ width: 43; }}
     #side {{ width: 1fr; height: 1fr; padding: 0 2; border-left: solid {FREE}; }}
     .-narrow #side {{ width: 100%; height: auto; max-height: 60%; border-left: none; }}
     #edit, #edit:focus {{
@@ -334,6 +337,7 @@ class SettingsApp(Burrow[None]):
         self.push_screen(Settings(), lambda _: self.exit())
 
 
+MANY = 6  # experts dug up for a word: from there on the squirrel digs. Turbo mode needs 2 to 7
 LOOKS = 15  # a second, at what the model has done
 SPARING = 3.0  # GB for experts: 1.5 GB less in all, answers were 12 to 16% slower than with 4.5
 STEPS = {
@@ -355,6 +359,7 @@ TURBO = "turbo", *settings.GROUPS["Turbo mode in detail"]
 LIVE = (
     "think",
     "keep_thoughts",
+    "squirrel",
     "context",
     "max_tokens",
     "temperature",
@@ -456,9 +461,9 @@ class Setup(Burrow[str]):
             return {f"{how:6} {about}": {"think": how} for how, about in EFFORTS.items()}
         if self.step == 4:
             return {
-                "Off: as the model was trained": {"turbo": "off"},
-                "On: faster": {"turbo": "on"},
+                "On: faster, with all 8 experts": {"turbo": "on"},
                 "Extreme: the fastest words, but longer thoughts": {"turbo": "extreme"},
+                "Off: slower, probably best on battery": {"turbo": "off"},
             }
         return {"Save, and start to talk": "start", "Only save": "saved"}
 
@@ -622,23 +627,39 @@ def ground(held: list[tuple[int, int]], new: set[tuple[int, int]], layers: int =
     return text
 
 
+@lru_cache(128)
+def picture(p: Pose) -> tuple[np.ndarray, list[Strip]]:
+    """The squirrel, kept: to paint it takes 2 ms, in which the model has to wait for Python."""
+    pixels = paint(p)
+    return pixels, strips(pixels)
+
+
+@lru_cache(1024)
+def colours(above: tuple[int, int, int], below: tuple[int, int, int]) -> Style:
+    return Style(color=Color.from_rgb(*above), bgcolor=Color.from_rgb(*below))
+
+
+def strips(pixels: np.ndarray) -> list[Strip]:
+    """A picture as lines of letters that hold two pixels each, one above the other."""
+    lines = []
+    for above, below in zip(pixels[::2].tolist(), pixels[1::2].tolist(), strict=True):
+        line = [
+            Segment("▀", colours(tuple(a), tuple(b))) for a, b in zip(above, below, strict=True)
+        ]
+        lines.append(Strip(line, pixels.shape[1]).simplify())
+    return lines
+
+
 class Canvas(Widget):
-    """A picture of letters that hold two pixels each, one above the other."""
+    """A picture in the conversation."""
 
     def __init__(self) -> None:
         super().__init__()
         self.strips: list[Strip] = []
 
     def show(self, pixels: np.ndarray) -> None:
-        wide = pixels.shape[1]
-        self.strips = []
-        for above, below in zip(pixels[::2].tolist(), pixels[1::2].tolist(), strict=True):
-            line = [
-                Segment("▀", Style(color=Color.from_rgb(*a), bgcolor=Color.from_rgb(*b)))
-                for a, b in zip(above, below, strict=True)
-            ]
-            self.strips.append(Strip(line, wide).simplify())
-        self.styles.width, self.styles.height = wide, len(self.strips)
+        self.strips = strips(pixels)
+        self.styles.width, self.styles.height = pixels.shape[1], len(self.strips)
         self.refresh()
 
     def render_line(self, y: int) -> Strip:
@@ -692,13 +713,90 @@ REPEATS = {
 }
 
 
+class Squirrel(Widget):
+    """Sits beside the conversation and shows what the model is at. It has a timer of its own, which
+    rests while there is no room for it; switched off, it is not made at all."""
+
+    app: "Talk"
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.pixels = np.zeros((HIGH, WIDE, 3), np.uint8)
+        self.strips: list[Strip] = []
+        self.shown: Pose | None = None
+        self.what, self.n = "sit", 0  # what it does, and for how many pictures
+        self.unread, self.reading, self.turned = 0, 0, 99  # reading: for how many pictures
+        self.digs, self.before = False, (0, 0)
+        self.ticks, self.glad, self.worked = 0, 0, False
+
+    def on_mount(self) -> None:
+        self.timer = self.set_interval(1 / A_SECOND, self.move, pause=True)
+
+    def on_show(self) -> None:
+        self.timer.resume()
+
+    def on_hide(self) -> None:
+        self.timer.pause()
+
+    def doing(self) -> str:
+        talk, chat = self.app, self.app.chat
+        if not talk.busy:
+            if self.worked and talk.kind == "said" and not chat.stop:
+                self.glad = len(CHEER)
+            self.worked, self.glad = False, self.glad - 1
+            return "cheer" if self.glad >= 0 else "sit"
+        self.worked, self.glad = True, 0
+        if not chat or talk.query(Choice):  # there it waits for the user
+            return "sit"
+        self.turned = 0 if chat.unread != self.unread else self.turned + 1
+        self.unread = chat.unread
+        self.reading = self.reading + 1 if chat.unread else 0
+        if self.reading > A_SECOND:  # it does not fetch the book for a short question
+            return "read"
+        self.ticks += 1
+        if self.ticks % (2 * A_SECOND) == 0:
+            now = chat.engine.spent["missing"], chat.count
+            missing, words = (n - b for n, b in zip(now, self.before, strict=True))
+            self.digs, self.before = missing > MANY * words > 0, now
+        if not talk.kind:
+            return "sit"
+        return "dig" if self.digs else "think" if talk.kind == "thought" else "eat"
+
+    def move(self) -> None:
+        what = self.doing()
+        self.what, self.n = what, self.n + 1 if what == self.what else 0
+        thinks = self.app.busy and self.app.kind == "thought"
+        new = pose(what, self.n, self.turned, thinks)
+        if new == self.shown:
+            return
+        before = self.pixels
+        self.shown, (self.pixels, self.strips) = new, picture(new)
+        if rows := (np.flatnonzero((self.pixels != before).any((1, 2))) // 2).tolist():
+            self.refresh(Region(0, self.sky + rows[0], WIDE, rows[-1] - rows[0] + 1))
+
+    @property
+    def sky(self) -> int:
+        """The empty lines above it."""
+        return self.size.height - HIGH // 2
+
+    def render_line(self, y: int) -> Strip:
+        y -= self.sky
+        if 0 <= y < len(self.strips):
+            return self.strips[y]
+        return Strip.blank(self.size.width, Style(bgcolor=SOIL))
+
+
 class Talk(Burrow[None]):
     """A conversation. The model works in a thread of its own, which says in `news` what it has
     done; the screen looks there a few times a second, so that it does not hold up the model."""
 
     BINDINGS = [Binding("escape", "stop"), Binding("ctrl+q", "quit", priority=True)]
+    HORIZONTAL_BREAKPOINTS = [*Burrow.HORIZONTAL_BREAKPOINTS, (110, "-broad")]
     CSS = f"""{Burrow.CSS}
     #status {{ padding: 0 2; height: 1; color: {SOFT}; }}
+    #middle {{ height: 1fr; }}
+    Squirrel {{ display: none; width: {WIDE}; height: 1fr; margin: 0 1; }}
+    .-broad.-high Squirrel {{ display: block; }}
     #log {{ height: 1fr; padding: 0 2; scrollbar-size-vertical: 1; }}
     #hello {{ layout: horizontal; height: 9; margin: 1 0; }}
     #acorn {{ width: 19; }}
@@ -749,10 +847,12 @@ class Talk(Burrow[None]):
 
     def compose(self) -> ComposeResult:
         yield Static(id="status")
-        with VerticalScroll(id="log", can_focus=False):
-            with Container(id="hello"):
+        with Horizontal(id="middle"):
+            with VerticalScroll(id="log", can_focus=False), Container(id="hello"):
                 yield Static(acorn(), id="acorn")
                 yield Static(id="words")
+            if self.args.squirrel == "on":
+                yield Squirrel()
         yield Question(
             placeholder="Ask, or: /continue /clear /picture FILE text /think /turbo /settings /exit"
         )
@@ -850,6 +950,10 @@ class Talk(Burrow[None]):
 
         async def back(_: None) -> None:
             new = {n: v for n, v in screen.values.items() if v != before[n]}
+            if squirrel := new.pop("squirrel", ""):  # it comes or goes at once
+                await self.query(Squirrel).remove()
+                if squirrel == "on":
+                    await self.query_one("#middle").mount(Squirrel())
             # only what was changed: the rest may have come from flags or /think
             self.thread.submit(self.adopt, {n: v for n, v in new.items() if n in LIVE})
             for when, live in ("answer", True), ("start", False):

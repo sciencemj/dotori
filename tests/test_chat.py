@@ -18,11 +18,12 @@ import numpy as np
 import pytest
 from textual.widgets import Collapsible, Markdown, Static
 
-from dotori import cli, history, screens
+from dotori import cli, history, screens, settings
 from dotori.acorn import ACORN, NOW
 from dotori.lm import Repeats
 from dotori.pictures import Picture
-from dotori.screens import Canvas, Settings, Sketch, Talk, ground
+from dotori.screens import Canvas, Settings, Sketch, Squirrel, Talk, ground
+from dotori.squirrel import HIGH, WIDE, paint, pose
 
 
 class State:
@@ -355,7 +356,7 @@ def test_the_screen_asks_what_to_do_with_an_answer_that_repeats_itself():
 
 def test_the_program_can_be_left_while_the_screen_asks(monkeypatch: pytest.MonkeyPatch):
     screen = Talk(
-        SimpleNamespace(think="off", context=1000),
+        SimpleNamespace(think="off", context=1000, squirrel="off"),
         lambda: Chat(f"Once{LOOP}", think="off", most=1000, context=9000),
     )
 
@@ -523,7 +524,7 @@ def on_screen(
     use: Callable[[Talk, Any], Awaitable[None]],
     size: tuple[int, int] = (90, 40),
 ) -> Talk:
-    screen = Talk(SimpleNamespace(think="low", context=1000), make)
+    screen = Talk(SimpleNamespace(think="low", context=1000, squirrel="on"), make)
 
     async def run() -> None:
         async with screen.run_test(size=size) as pilot:
@@ -701,7 +702,7 @@ def test_what_breaks_is_told_after_the_screen_has_gone(
             raise RuntimeError("no GPU")
         return Broken(think="off")
 
-    screen = Talk(SimpleNamespace(think="low", context=1000), make)
+    screen = Talk(SimpleNamespace(think="low", context=1000, squirrel="on"), make)
 
     def run() -> None:
         async def use() -> None:
@@ -892,3 +893,112 @@ def test_the_screen_says_whether_turbo_mode_is_on(tmp_path: Path, monkeypatch: p
         await until(lambda: notes()[-1].endswith("stops at every layer: it failed"))
 
     on_screen(lambda: chat, use)
+
+
+def doings(chat: Chat, question: str, size: tuple[int, int] = (120, 40)) -> list[str]:
+    """What the squirrel does one after the other, from the question to after the answer."""
+    seen: list[str] = []
+
+    async def use(screen: Talk, pilot: Any) -> None:
+        squirrel = screen.query_one(Squirrel)
+        move = squirrel.move
+
+        def look() -> None:
+            move()
+            if seen[-1:] != [squirrel.what]:
+                seen.append(squirrel.what)
+
+        squirrel.timer.stop()
+        squirrel.timer = squirrel.set_interval(1 / 60, look)
+        await ask(screen, pilot, question)
+        await until(lambda: seen[-1:] == ["sit"])
+        assert squirrel.region.bottom == screen.question.region.y  # it stands on the frame
+
+    on_screen(lambda: chat, use, size)
+    return seen
+
+
+@pytest.mark.parametrize("missing, does", [(5, "eat"), (50, "dig")])
+def test_the_squirrel_does_what_the_model_does(
+    missing: int, does: str, monkeypatch: pytest.MonkeyPatch
+):
+    chat = Slow("_hm" * 60 + "</think>\n\n" + "_word" * 60)
+    stream = chat.engine.stream
+
+    def slow(*given: Any) -> Iterator[str]:
+        for word in stream(*given):
+            chat.engine.spent["missing"] += missing - 5
+            yield word
+
+    def read(ids: str, state: State, stop: Callable[[], bool]) -> None:
+        for _ in range(20):
+            time.sleep(0.02)
+            chat.unread -= 1
+        state.n += len(ids)
+
+    monkeypatch.setattr(chat.engine, "stream", slow)
+    monkeypatch.setattr(chat.engine, "read_all", read)
+    seen = doings(chat, "A question")
+    assert does in seen and seen[-2:] == ["cheer", "sit"]
+    # while it digs for its thoughts, the bubble stays
+    assert seen.index("read") < seen.index("think" if does == "eat" else "dig")
+    assert ("dig" in seen) == (does == "dig")
+
+
+def test_the_squirrel_needs_room_and_takes_no_work_without_it():
+    async def use(screen: Talk, pilot: Any) -> None:
+        squirrel = screen.query_one(Squirrel)
+        moves = []
+        squirrel.timer.stop()
+        squirrel.timer = squirrel.set_interval(0.01, lambda: moves.append(1), pause=True)
+        await pilot.pause(0.1)
+        assert not squirrel.display and not moves
+        await pilot.resize_terminal(120, 40)
+        await until(lambda: moves)
+        await pilot.resize_terminal(120, 24)
+        await pilot.pause(0.1)
+        count = len(moves)
+        await pilot.pause(0.1)
+        assert len(moves) == count
+
+    on_screen(Chat, use, (90, 40))
+
+
+def test_the_squirrel_comes_and_goes_with_its_setting(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path))
+    made = []
+    monkeypatch.setattr(Squirrel, "on_mount", lambda self: made.append(self))
+    monkeypatch.setattr(Squirrel, "on_show", lambda self: None)
+    monkeypatch.setattr(Squirrel, "on_hide", lambda self: None)
+    settings.save(settings.load()[0] | {"squirrel": "off"})
+
+    async def use(screen: Talk, pilot: Any) -> None:
+        for there in False, True:
+            assert len(made) == there and len(screen.query(Squirrel)) == there
+            screen.question.insert("/settings")
+            await pilot.press("enter")
+            await pilot.pause()
+            top: Any = screen.screen
+            while top.here != "squirrel":
+                await pilot.press("down")
+            await pilot.press("right", "escape")
+            await until(lambda there=there: len(screen.query(Squirrel)) != there)
+        assert not screen.query(".note")
+
+    screen = Talk(SimpleNamespace(think="low", context=1000, squirrel="off"), Chat)
+
+    async def run() -> None:
+        async with screen.run_test(size=(120, 40)) as pilot:
+            await pilot.pause()
+            await use(screen, pilot)
+
+    asyncio.run(run())
+
+
+def test_every_pose_of_the_squirrel_can_be_drawn():
+    for n in range(80):
+        for what in "sit", "read", "think", "dig", "eat", "cheer":
+            picture = paint(pose(what, n, turned=n % 5, cloud=what in ("think", "dig")))
+            assert picture.shape == (HIGH, WIDE, 3)

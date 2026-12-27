@@ -378,6 +378,7 @@ def test_other_ways_to_get_it_wrong(client: Client):
     assert status(b"", Content_Length="x") == 411
 
 
+@pytest.mark.parametrize("client", [{"turbo": "off"}], indirect=True)
 def test_turbo_mode_can_be_switched(client: Client):
     def turbo(body: Any = b"", method: str = "POST", **more: Any) -> Any:
         answer = client.send(body, method=method, path="/v1/turbo", **more)

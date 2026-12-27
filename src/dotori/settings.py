@@ -66,7 +66,7 @@ GROUPS = {
             ("on", "off"),
         ),
         "turbo": Setting(
-            "off",
+            "on",
             "Turbo mode",
             "make the words of an answer come faster, in the ways that `Turbo mode in detail` "
             "lists. extreme: also only 5 of 8 experts work on a word (with the calibrated "
@@ -113,6 +113,13 @@ GROUPS = {
             "Remember thoughts",
             "in a conversation: the model sees what it thought before its earlier answers, as Qwen "
             "recommends. That fills the conversation sooner; the oldest are then left out first",
+            ("on", "off"),
+        ),
+        "squirrel": Setting(
+            "on",
+            "Squirrel",
+            "in a conversation: a squirrel beside it shows what the model is at, if the window has "
+            "at least 110 columns and 30 lines. off: it is not there at all and takes no work",
             ("on", "off"),
         ),
     },
