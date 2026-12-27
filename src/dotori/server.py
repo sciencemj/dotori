@@ -618,9 +618,8 @@ class Handler(BaseHTTPRequestHandler):
             if how:
                 brain.switch(how).result(timeout=3)
         except TimeoutError:  # an answer is being written
-            return self.reply(
-                {"turbo": how, "message": f"turbo mode {how} from the next answer on"}
-            )
+            mode = "extreme turbo mode on" if how == "extreme" else f"turbo mode {how}"
+            return self.reply({"turbo": how, "message": f"{mode} from the next answer on"})
         self.reply({"turbo": brain.args.turbo, "message": turbo_mode(brain.engine)})
 
     def models(self, _: bytes) -> None:

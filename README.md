@@ -113,7 +113,7 @@ To write anew from there, call `engine.stream` with a new state, `[*ids, *said[:
 `processors=[other_than([said[repeats.start]], len(ids) + repeats.start)]`: then it does not begin with the same word again.
 
 `Engine(folder, turbo=Turbo())`, with `from dotori.turbo import Turbo`, turns [turbo mode](#turbo-mode) on; from Python it is
-off otherwise. `dotori.pictures` shows at its top how a picture gets into `ids`.
+off otherwise. `Turbo(experts=5)` is extreme turbo mode, if `Engine` also gets a file of `matrices`. `dotori.pictures` shows at its top how a picture gets into `ids`.
 
 ## A server for your programs
 
