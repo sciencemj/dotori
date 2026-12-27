@@ -795,7 +795,7 @@ class Talk(Burrow[None]):
     CSS = f"""{Burrow.CSS}
     #status {{ padding: 0 2; height: 1; color: {SOFT}; }}
     #middle {{ height: 1fr; }}
-    Squirrel {{ display: none; width: {WIDE}; height: 1fr; margin: 0 2 0 0; }}
+    Squirrel {{ display: none; width: {WIDE}; height: 1fr; margin: 0 1; }}
     .-broad.-high Squirrel {{ display: block; }}
     #log {{ height: 1fr; padding: 0 2; scrollbar-size-vertical: 1; }}
     #hello {{ layout: horizontal; height: 9; margin: 1 0; }}

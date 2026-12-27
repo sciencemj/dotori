@@ -40,6 +40,7 @@ FEET = {
 }
 NUT = "..k..", ".ccc.", "ccccc", "hnnns", ".nns.", "..k.."
 BOOK = (
+    "kkkkkkkkk",  # without it the pages run into the light fur of the chin
     "kwwwkwwwk",
     "BwwwkwwwB",
     "BwllkllwB",
@@ -129,7 +130,7 @@ def pose(mode: str, n: int, turned: int = 99, cloud: bool = False) -> Pose:
             return Pose(arm=(1, -3), other=(0, -3), book=(17, 5))
         page = turned + 1 if turned < 3 else 0
         return Pose(
-            head=2, turn=-4, arm=(1, -1 if page else 1), other=(2, 1), book=(18, 8), page=page,
+            head=2, turn=-4, arm=(1, -1 if page else 1), other=(2, 1), book=(18, 9), page=page,
             wave=n // 2 % 12, blink=n % 24 == 20,
         )  # fmt: skip
     bubble = (n + 1 if n < 3 else 4 + n // 2 % 4) if cloud else 0
@@ -179,10 +180,9 @@ def paint(p: Pose) -> np.ndarray:
 
     def book() -> None:
         if p.book:
-            draw(BOOK, *p.book)
-        if p.book and p.page:
-            x, y = p.book[0] + (6, 4, 2)[p.page - 1], p.book[1] - (p.page == 2)
-            draw(("k", *"wwwww"), x, y - 2)
+            draw(BOOK, p.book[0], p.book[1] - 1)
+        if p.book and p.page:  # its edge goes over the lines; higher, it would touch the face
+            draw(("k", "k", "k", "k", "k"), p.book[0] + (6, 4, 2)[p.page - 1], p.book[1])
 
     grid[24 - 18 : 24 + 38, 24 - 22 : 24 + 40] = np.kron(tail(p), np.ones((2, 2), np.uint8))
     if p.back:
@@ -219,14 +219,15 @@ def paint(p: Pose) -> np.ndarray:
     top = 2 - round(5 * p.up)
     small = np.stack(rows)[::2, 12 : 12 + 2 * WIDE : 2]
     whole[max(0, top) : top + 32] = small[max(0, -top) :]
+    whole = whole[:, ::-1].copy()  # it is drawn looking to the right, but the conversation is left
     if p.cloud:
-        whole[12, 31] = NAMES.index("I")
+        whole[11, 10] = NAMES.index("I")
     if p.cloud > 1:
-        whole[8:10, 31:33] = NAMES.index("I")
+        whole[8:10, 11:13] = NAMES.index("I")
     if p.cloud > 2:
-        whole[:7, 17:32] = [[NAMES.index(c) for c in row] for row in CLOUD]
+        whole[:7, 9:24] = [[NAMES.index(c) for c in row] for row in CLOUD]
         for dot in range(3):
-            whole[3:5, 20 + 4 * dot : 22 + 4 * dot] = NAMES.index("c" if p.cloud - 4 > dot else "i")
+            whole[3:5, 12 + 4 * dot : 14 + 4 * dot] = NAMES.index("c" if p.cloud - 4 > dot else "i")
     return RGB[whole]
 
 
