@@ -393,8 +393,8 @@ class Engine:
         matrices: Path | str | None = None,
     ):
         """`fast_gpu`: more speed for more power, see `Keeper`.
-        `kv_bits`: how exactly attention remembers a text, 8 or 16. 16 takes 1.8 times the memory
-        and says to the last bit what mlx-lm says.
+        `kv_bits`: how exactly attention remembers a text, 4, 8 or 16. 16 takes 1.8 times the
+        memory of 8, 4 about half of it. 16 says to the last bit what mlx-lm says.
         `draft`: `stream` checks several words at once that a small extra layer guesses, if the
         folder has it (mtp.safetensors). It takes 0.5 GB, from the first `stream` on.
         `turbo`: faster words from `stream`, which may be a little different ones, see turbo.py.

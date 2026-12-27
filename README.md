@@ -158,7 +158,7 @@ for chunk in client.chat.completions.create(model="qwen4-35b-a3b", messages=ques
   turns this off.
 - **One answer at a time.** Up to 8 more requests wait. A program that closes its connection stops its answer.
 - **Long conversations stay quick.** What was read of the last ones is kept, so only what is new is read. A conversation may
-  have up to 64,000 tokens with the answer, which takes about 9 GB of memory in all; [`context`](#settings) changes that. An
+  have up to 64,000 tokens with the answer, which takes about 8.6 GB of memory in all; [`context`](#settings) changes that. An
   answer is also cut at `max_tokens` of the settings, even if a request asks for more.
 - **Only this Mac can reach it,** and web pages cannot. For other machines set `host` and an `api_key`; the connection is
   not encrypted.
@@ -174,7 +174,7 @@ dotori --turbo on pi --continue   # before `pi`: flags of dotori; behind it: opt
 ```
 
 The model is there as long as pi runs. If a `dotori serve` runs already, pi uses that one and leaves it running. A
-conversation may get 128,000 tokens long here, which takes up to 10.4 GB of memory; another `context` in the
+conversation may get 128,000 tokens long here, which takes up to 9.4 GB of memory; another `context` in the
 [settings](#settings), or `dotori --context 64000 pi`, goes before that. How long the model thinks comes from the settings
 too, and `/thinking` in pi changes it. `/turbo on` and `/turbo off` switch [turbo mode](#turbo-mode) from the next answer on, and `/turbo` shows it; while
 it is on, the bottom of the screen says so. The files of pi stay as they are, so pi by itself does not know this model: go on with an earlier session by
@@ -217,7 +217,7 @@ will take, already while you type, and warns when that is too much for your Mac:
 
 | `context` | 8,000 | 16,000 | 32,000 | 64,000 (default) | 80,000 | 128,000 |
 |---|---|---|---|---|---|---|
-| most memory | 7.8 GB | 8.0 GB | 8.3 GB | 9.0 GB | 9.4 GB | 10.4 GB |
+| most memory | 7.9 GB | 8.0 GB | 8.2 GB | 8.6 GB | 8.8 GB | 9.4 GB |
 
 With `draft` off it is 0.5 GB less, and `pool_gb` counts one to one.
 
@@ -331,7 +331,7 @@ without them:
 
 The prompts of 2,600 and 16,000 tokens were measured while the screen kept the GPU busy, which costs about a sixth of
 the speed, and the first four speeds with MLX 0.32.5. All else is from MLX 0.33.0, the rows with 48,000 tokens or more
-with other programs open.
+with other programs open. Since then long texts take less memory: at most 8.4 GB up to 64,000 tokens and 9.3 GB up to 128,000.
 
 The pool of experts always has the same size. What grows with the length of the text is the rest, and only slowly:
 
@@ -412,13 +412,16 @@ With `--turbo off --matrices off` the answers are those of the 4-bit model: with
 mlx-lm to the last bit. The engine normally joins some multiplications to be faster, which changes the rounding a little.
 It also remembers a conversation in 8 bits instead of 16 (`kv_bits`), which saves 0.6 GB at the limit. In a test with
 16,000 tokens that changed the answers no more than the rounding does.
+With `kv_bits` 4 a conversation of 64,000 tokens takes at most 8.1 GB instead of 8.4. The wording of answers changes, but 448 of 482
+questions were right both ways, and 228 against 226 of 240 about details in a text of 35,000 tokens. Answers of more than 600 tokens and
+thinking at `high` were not compared, so 8 stays the default.
 
 ## What it cannot do yet
 
 - Videos.
 - More than one answer at a time.
-- Conversations above 128,000 tokens were not tried. That long, with `pool_gb` 4, it took 9.8 GB, and a Mac with 16 GB
-  where other programs were busy had to swap: reading slowed down from 380 to 70 tokens/s.
+- Conversations above 128,000 tokens were not tried. That long it takes 9.3 GB. An earlier version took 9.8 GB with `pool_gb` 4,
+  and a Mac with 16 GB where other programs were busy had to swap: reading slowed down from 380 to 70 tokens/s.
 
 ## Thanks
 

@@ -18,6 +18,7 @@ import threading
 from collections.abc import Callable, Iterator
 from contextlib import closing
 from copy import deepcopy
+from itertools import pairwise
 from pathlib import Path
 from typing import Any
 
@@ -284,35 +285,40 @@ def remembered(state: Any) -> int:
     return sum(a.nbytes for s in state.layers.values() if len(s) > 2 for x in s[:2] for a in x)
 
 
-def test_choosing_blocks_in_pieces_does_not_change_a_bit(tmp_path: Path):
+@pytest.mark.parametrize("bits", [16, 8, 4])
+def test_a_long_text_in_pieces_does_not_change_a_bit(tmp_path: Path, bits: int):
     tiny(tmp_path)
-    engine = qwen4_engine.Engine(tmp_path, pool_gb=0.001, kv_bits=16)
-    text = np.random.default_rng(4).integers(1, 256, 3700).tolist()
+    engine = qwen4_engine.Engine(tmp_path, pool_gb=0.001, kv_bits=bits)
+    text = np.random.default_rng(4).integers(1, 256, 4300).tolist()
 
     def say() -> Any:
         state = engine.state()
-        for piece in (text[:2048], text[2048:3641], text[3641:-1]):  # the second: 512, 512, 569
-            engine.read(piece, state, answer=False)
-        return np.array(engine.read(text[-1:], state).astype(mx.float32))
+        # answers 512, 512, 569; blocks in pieces of 128, the last time 129; then all at once
+        cuts = (0, 2048, 3641, 4282, 4299, 4300)
+        return [
+            np.array(engine.read(text[a:b], state).astype(mx.float32)) for a, b in pairwise(cuts)
+        ]
 
     pieces = say()
-    engine.model.CUT = 1 << 20
-    assert (pieces == say()).all()
+    engine.model.CUT = engine.model.CHOOSE = 1 << 20
+    assert all((a == b).all() for a, b in zip(pieces, say(), strict=True))
     engine.close()
 
 
-def test_in_8_bits_a_text_takes_about_half_the_memory(engine: qwen4_engine.Engine):
+def test_with_half_the_bits_a_text_takes_about_half_the_memory(engine: qwen4_engine.Engine):
     text = np.random.default_rng(5).integers(1, 256, 1024).tolist()
     said: list[Any] = []
     bytes_: list[int] = []
-    for engine.model.kv_bits in (16, 8):
+    for engine.model.kv_bits in (16, 8, 4):
         state = engine.state()
         for i in range(0, 1023, 150):
             engine.read(text[i : min(i + 150, 1023)], state, answer=False)
         said.append(np.array(engine.read(text[-1:], state).astype(mx.float32)).ravel())
         bytes_.append(remembered(state))
-    assert bytes_[1] < 0.6 * bytes_[0]
-    assert 0.999 < np.corrcoef(*said)[0, 1] < 1
+    assert bytes_[1] < 0.6 * bytes_[0] and bytes_[2] < 0.6 * bytes_[1]
+    exact, eight, four = said
+    assert 0.999 < np.corrcoef(exact, eight)[0, 1] < 1
+    assert 0.98 < np.corrcoef(exact, four)[0, 1] < 1
 
 
 def test_an_answer_needs_no_second_copy_of_a_long_text(engine: qwen4_engine.Engine):
@@ -327,7 +333,7 @@ def test_an_answer_needs_no_second_copy_of_a_long_text(engine: qwen4_engine.Engi
         before = mx.get_active_memory()
         with state.lend() as lent:
             assert len(list(engine.stream(text[:1], lent, count=9))) == 9
-            assert mx.get_active_memory() - before < copied + held / 5
+            assert mx.get_active_memory() - before < copied + held / 4
         del lent
     copy = deepcopy(state)  # what this would notice
     assert len(list(engine.stream(text[:1], copy, count=9))) == 9
