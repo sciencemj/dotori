@@ -461,9 +461,9 @@ class Setup(Burrow[str]):
             return {f"{how:6} {about}": {"think": how} for how, about in EFFORTS.items()}
         if self.step == 4:
             return {
-                "Off: as the model was trained": {"turbo": "off"},
-                "On: faster": {"turbo": "on"},
+                "On: faster, with all 8 experts": {"turbo": "on"},
                 "Extreme: the fastest words, but longer thoughts": {"turbo": "extreme"},
+                "Off: slower, probably best on battery": {"turbo": "off"},
             }
         return {"Save, and start to talk": "start", "Only save": "saved"}
 
