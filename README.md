@@ -221,58 +221,6 @@ will take, already while you type, and warns when that is too much for your Mac:
 
 With `draft` off it is 0.5 GB less, and `pool_gb` counts one to one.
 
-### Turbo mode
-
-It makes the words of an answer come faster. It is off by default: set `turbo` to `on`, or write `/turbo on` in a
-conversation. The frame around the question then says `turbo mode on`. Prompts are read as without it. Under "Turbo mode in
-detail" each part has a switch of its own.
-
-**What it costs:** an answer is no longer exactly what the model with all 8 experts would say, and with "Prefer what is
-here" it depends a little on what was said before. In our tests that made answers no worse: on 482 questions turbo mode was
-about as good ([below](#calibrated-matrices)), and it put about as many foreign words into Korean answers (4.7 in 1,000 letters, against 5.0 with all
-8 experts and 7.2 in version 0.4.0). `--turbo-experts 8` stays closer to the model and is less fast.
-
-![Two time lines of the GPU while it makes one word. Without turbo mode it stops in every layer between choosing the experts and running 8 of them, and some come from the SSD. With turbo mode it does not stop, runs 5 experts, nearly all of them from memory, and guesses the next words faster. That gives 1.6 to 2.1 times the words a second.](https://raw.githubusercontent.com/sciencemj/dotori/main/assets/turbo.en.svg)
-
-The numbers in the picture are those of the table:
-
-| | setting | default | what it does | the answers |
-|---|---|---|---|---|
-| 1 | `turbo_nonstop` | on | the GPU gets all 40 layers at once and does not stop at each | the same |
-| 2 | `turbo_nearby` | on | experts in memory count a little more when a layer chooses, so fewer come from the SSD | a little different |
-| 3 | `turbo_short` | on | guesses at the next words come from the 40,960 most common words and all Korean ones | the same |
-| 4 | `turbo_trims` | on | the GPU starts sooner, and the next layer's experts are guessed with smaller numbers | the same |
-| 5 | `turbo_experts` | 5 | how many experts of a layer work on a word: 5, 6 or 8. The model was trained with 8, and without the [matrices](#calibrated-matrices) all 8 work | different below 8 |
-
-"The same" is apart from rounding. With `turbo_nearby` an answer also depends a little on what was said before it, because that
-decides which experts are in memory. With `--turbo-nearby off` it does not.
-
-### Calibrated matrices
-
-dotori also downloads a file with better versions of the matrices that every word uses, 1.6 GB, and takes them instead of
-those of the model, with and without turbo mode. They were rounded to 4 bits once more from
-Qwen's original, this time so that the errors cancel out on real texts. In turbo mode they make up for
-much of what fewer than 8 experts cost. With 5 experts these tests came out about the same:
-
-| | `--turbo off --matrices off` | `--turbo on` |
-|---|---|---|
-| maths in English and Korean, and Python: 482 questions | 448 right | 444 right |
-| of these 300 in Korean | 274 | 268 |
-| surprise at 24,000 words it did not write (nats a word, less is better) | 1.72 | 1.57 |
-| tool calls, 44, without and with thinking | 42, 44 | 40, 44 |
-| questions about 40 simple pictures | 32 | 34 |
-| facts found again in 40,000 tokens | 10 of 10 | 10 of 10 |
-
-The differences in the questions may be chance (p = 0.5, and 0.2 for the Korean ones).
-
-`matrices` set to `off` leaves the file out; then 8 experts run. With a model folder of your own (`--model`) dotori cannot know
-whether the matrices belong to it: if it holds this model, download the file and name it.
-
-```bash
-uvx hf download sciencemj/Qwen4-35B-A3B-4bit-dotori-16GB-Mac matrices.safetensors --revision matrices --local-dir .
-dotori --model ~/models/qwen4 --matrices matrices.safetensors
-```
-
 `serve`, `settings` and `setup` are commands only as a single word: to ask the model about one, add a word or a question mark.
 `pi` is one whenever it is the first word: put a question that begins with it in quotes.
 
@@ -393,6 +341,46 @@ GPU works on this one.
 In a long text each token looks back at 2,052 others at most, those that fit it best. Only these are read from the memory of the
 conversation, so this step takes the same time after 100,000 tokens as after 10,000; only choosing them takes longer.
 
+Pictures are seen by a part of the model of its own, 0.9 GB. It is read one layer at a time, just when a picture comes,
+so it needs 0.4 GB for a million pixels instead of 1.6 and nothing afterwards.
+
+The SSD is only read, never written to.
+
+With `--turbo off --matrices off` the answers are those of the 4-bit model: with the same order of operations, all 108 checked steps were equal to Apple's
+mlx-lm to the last bit. The engine normally joins some multiplications to be faster, and reads texts of more than 2,048 tokens in
+its own way. Both change the rounding a little; over 49,000 tokens of mixed text the second changed the loss by -0.0006 ± 0.0024.
+It also remembers a conversation in 8 bits instead of 16 (`kv_bits`), which saves 0.6 GB at the limit. In a test with
+16,000 tokens that changed the answers no more than the rounding does.
+With `kv_bits` 4 a conversation of 64,000 tokens takes at most 8.1 GB instead of 8.4. The wording of answers changes, but 448 of 482
+questions were right both ways, and 228 against 226 of 240 about details in a text of 35,000 tokens. Answers of more than 600 tokens and
+thinking at `high` were not compared, so 8 stays the default.
+
+### Turbo mode
+
+It makes the words of an answer come faster. It is off by default: set `turbo` to `on` in the [settings](#settings), or write
+`/turbo on` in a conversation. The frame around the question then says `turbo mode on`. Prompts are read as without it. In
+`dotori settings`, under "Turbo mode in detail", each part has a switch of its own.
+
+**What it costs:** an answer is no longer exactly what the model with all 8 experts would say, and with "Prefer what is
+here" it depends a little on what was said before. In our tests that made answers no worse: on 482 questions turbo mode was
+about as good ([below](#calibrated-matrices)), and it put about as many foreign words into Korean answers (4.7 in 1,000 letters, against 5.0 with all
+8 experts and 7.2 in version 0.4.0). `--turbo-experts 8` stays closer to the model and is less fast.
+
+![Two time lines of the GPU while it makes one word. Without turbo mode it stops in every layer between choosing the experts and running 8 of them, and some come from the SSD. With turbo mode it does not stop, runs 5 experts, nearly all of them from memory, and guesses the next words faster. That gives 1.6 to 2.1 times the words a second.](https://raw.githubusercontent.com/sciencemj/dotori/main/assets/turbo.en.svg)
+
+The numbers in the picture are those of the table:
+
+| | setting | default | what it does | the answers |
+|---|---|---|---|---|
+| 1 | `turbo_nonstop` | on | the GPU gets all 40 layers at once and does not stop at each | the same |
+| 2 | `turbo_nearby` | on | experts in memory count a little more when a layer chooses, so fewer come from the SSD | a little different |
+| 3 | `turbo_short` | on | guesses at the next words come from the 40,960 most common words and all Korean ones | the same |
+| 4 | `turbo_trims` | on | the GPU starts sooner, and the next layer's experts are guessed with smaller numbers | the same |
+| 5 | `turbo_experts` | 5 | how many experts of a layer work on a word: 5, 6 or 8. The model was trained with 8, and without the [matrices](#calibrated-matrices) all 8 work | different below 8 |
+
+"The same" is apart from rounding. With `turbo_nearby` an answer also depends a little on what was said before it, because that
+decides which experts are in memory. With `--turbo-nearby off` it does not.
+
 ### Without stops
 
 In turbo mode the GPU gets all 40 layers of a word at once. Where a layer has chosen its experts, the GPU writes their numbers
@@ -407,19 +395,31 @@ result is thrown away and the word is made again with stops. After three such wo
 `uvx` and `uv add` bring the C part ready made. From the source it needs a compiler (`xcode-select --install`); without one the
 rest of turbo mode works.
 
-Pictures are seen by a part of the model of its own, 0.9 GB. It is read one layer at a time, just when a picture comes,
-so it needs 0.4 GB for a million pixels instead of 1.6 and nothing afterwards.
+### Calibrated matrices
 
-The SSD is only read, never written to.
+dotori also downloads a file with better versions of the matrices that every word uses, 1.6 GB, and takes them instead of
+those of the model, with and without turbo mode. They were rounded to 4 bits once more from
+Qwen's original, this time so that the errors cancel out on real texts. In turbo mode they make up for
+much of what fewer than 8 experts cost. With 5 experts these tests came out about the same:
 
-With `--turbo off --matrices off` the answers are those of the 4-bit model: with the same order of operations, all 108 checked steps were equal to Apple's
-mlx-lm to the last bit. The engine normally joins some multiplications to be faster, and reads texts of more than 2,048 tokens in
-its own way. Both change the rounding a little; over 49,000 tokens of mixed text the second changed the loss by -0.0006 ± 0.0024.
-It also remembers a conversation in 8 bits instead of 16 (`kv_bits`), which saves 0.6 GB at the limit. In a test with
-16,000 tokens that changed the answers no more than the rounding does.
-With `kv_bits` 4 a conversation of 64,000 tokens takes at most 8.1 GB instead of 8.4. The wording of answers changes, but 448 of 482
-questions were right both ways, and 228 against 226 of 240 about details in a text of 35,000 tokens. Answers of more than 600 tokens and
-thinking at `high` were not compared, so 8 stays the default.
+| | `--turbo off --matrices off` | `--turbo on` |
+|---|---|---|
+| maths in English and Korean, and Python: 482 questions | 448 right | 444 right |
+| of these 300 in Korean | 274 | 268 |
+| surprise at 24,000 words it did not write (nats a word, less is better) | 1.72 | 1.57 |
+| tool calls, 44, without and with thinking | 42, 44 | 40, 44 |
+| questions about 40 simple pictures | 32 | 34 |
+| facts found again in 40,000 tokens | 10 of 10 | 10 of 10 |
+
+The differences in the questions may be chance (p = 0.5, and 0.2 for the Korean ones).
+
+`matrices` set to `off` leaves the file out; then 8 experts run. With a model folder of your own (`--model`) dotori cannot know
+whether the matrices belong to it: if it holds this model, download the file and name it.
+
+```bash
+uvx hf download sciencemj/Qwen4-35B-A3B-4bit-dotori-16GB-Mac matrices.safetensors --revision matrices --local-dir .
+dotori --model ~/models/qwen4 --matrices matrices.safetensors
+```
 
 ## What it cannot do yet
 
