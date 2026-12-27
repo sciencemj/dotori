@@ -30,6 +30,7 @@ np: Any = pytest.importorskip("numpy")
 if not mx.metal.is_available():
     pytest.skip("needs a GPU that MLX can use", allow_module_level=True)
 
+from dotori import blocks  # noqa: E402
 from dotori import engine as qwen4_engine  # noqa: E402
 from dotori import pack as qwen4_pack  # noqa: E402
 
@@ -145,7 +146,7 @@ def engine(
 ) -> Iterator[qwen4_engine.Engine]:
     tiny(tmp_path)
     monkeypatch.setattr(qwen4_engine, "AHEAD", 128)
-    monkeypatch.setattr(qwen4_engine.Qwen4, "CHOOSE", 40)
+    monkeypatch.setattr(blocks, "STEP", 40)
     expert = 3 * (HIDDEN * D // 2 + 4 * HIDDEN * D // 64)
     # Of 128 experts 70 fit, so they come and go.
     made = qwen4_engine.Engine(tmp_path, pool_gb=70 * expert / 1e9, step=150, kv_bits=request.param)
@@ -286,21 +287,23 @@ def remembered(state: Any) -> int:
 
 
 @pytest.mark.parametrize("bits", [16, 8, 4])
-def test_a_long_text_in_pieces_does_not_change_a_bit(tmp_path: Path, bits: int):
+def test_a_long_text_in_pieces_does_not_change_a_bit(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, bits: int
+):
     tiny(tmp_path)
     engine = qwen4_engine.Engine(tmp_path, pool_gb=0.001, kv_bits=bits)
     text = np.random.default_rng(4).integers(1, 256, 4300).tolist()
 
     def say() -> Any:
         state = engine.state()
-        # blocks are chosen by 128 questions at a time, the last time by 129; then by all
+        # blocks are chosen by 512 questions at a time, the last time by more; then by all
         cuts = (0, 2048, 3641, 4282, 4299, 4300)
         return [
             np.array(engine.read(text[a:b], state).astype(mx.float32)) for a, b in pairwise(cuts)
         ]
 
     pieces = say()
-    engine.model.CHOOSE = 1 << 20
+    monkeypatch.setattr(blocks, "STEP", 1 << 20)
     assert all((a == b).all() for a, b in zip(pieces, say(), strict=True))
     engine.close()
 
