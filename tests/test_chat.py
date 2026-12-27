@@ -512,7 +512,7 @@ def test_a_script_can_ask_a_question_a_line(
     assert "on the screen only" in out and "A new conversation." in out
     assert out.count("Thinking: off") == 2 and out.count("Thinking: xhigh") == 1
     assert "must be one of: off, low, high, xhigh" in out
-    assert out.count("turbo mode off") == 2 and "must be one of: on, off" in out
+    assert out.count("turbo mode off") == 2 and "must be one of: on, extreme, off" in out
 
 
 # The screen
@@ -843,7 +843,8 @@ def test_the_screen_says_whether_turbo_mode_is_on(tmp_path: Path, monkeypatch: p
     engine.turbo = SimpleNamespace(experts=8)
 
     def tune() -> None:  # in the thread of the model
-        engine.turbo = SimpleNamespace(experts=5) if chat.args.turbo == "on" else None
+        experts = {"on": 8, "extreme": 5}.get(chat.args.turbo)
+        engine.turbo = SimpleNamespace(experts=experts) if experts else None
 
     monkeypatch.setattr(chat, "tune", tune)
 
@@ -865,19 +866,20 @@ def test_the_screen_says_whether_turbo_mode_is_on(tmp_path: Path, monkeypatch: p
         await until(lambda: notes() == ["turbo mode on"])
         await until(lambda: screen.question.border_title == "turbo mode on")
         await switch()
+        await until(lambda: notes()[-1].startswith("extreme turbo mode on, with 8 experts"))
+        engine.matrices = Path("better.safetensors")
+        await until(lambda: notes()[-1] == "extreme turbo mode on")
+        await until(lambda: screen.question.border_title == "extreme turbo mode on")
+        await switch()
         await until(lambda: notes()[-1] == "turbo mode off")
         await until(lambda: not screen.question.border_title)
-        await switch()
-        await until(lambda: notes()[-1].startswith("turbo mode on, with 8 experts"))
-        engine.matrices = Path("better.safetensors")
-        await until(lambda: notes()[-1] == "turbo mode on")
         screen.question.insert("/turbo off")
         await pilot.press("enter")
         await until(lambda: notes()[-1] == "turbo mode off" and not screen.question.border_title)
         for command, note in (
             ("/turbo", "turbo mode off"),
             ("/turbo off", "turbo mode off"),
-            ("/turbo maybe", "must be one of: on, off"),
+            ("/turbo maybe", "must be one of: on, extreme, off"),
         ):
             before = len(notes())
             await ask(screen, pilot, command)

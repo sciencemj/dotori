@@ -386,7 +386,10 @@ def test_turbo_mode_can_be_switched(client: Client):
 
     assert turbo(method="GET") == {"turbo": "off", "message": "turbo mode off"}
     assert turbo({"turbo": "on"}) == {"turbo": "on", "message": "turbo mode on"}
-    assert client.engine.turbo.experts == 5 and turbo(method="GET")["turbo"] == "on"
+    assert client.engine.turbo.experts == 8 and turbo(method="GET")["turbo"] == "on"
+    said = {"turbo": "extreme", "message": "extreme turbo mode on"}
+    assert turbo({"turbo": "extreme"}) == said == turbo(method="GET")
+    assert client.engine.turbo.experts == 5
     for wrong in ({}, {"turbo": "yes"}, {"turbo": ["on"]}, [1], b"{"):
         assert turbo(wrong) == 400
     assert turbo({"turbo": "off"}, Content_Type="text/plain") == 415
@@ -395,14 +398,15 @@ def test_turbo_mode_can_be_switched(client: Client):
     assert turbo({"turbo": "off"})["turbo"] == "off" and not client.engine.turbo
 
 
-def test_turbo_mode_waits_for_the_answer(client: Client):
+@pytest.mark.parametrize("how, mode", [("on", "turbo mode"), ("extreme", "extreme turbo mode")])
+def test_turbo_mode_waits_for_the_answer(client: Client, how: str, mode: str):
     client.engine.says("</think>" + "a" * 40)
     client.engine.pause = 0.1
     asking = threading.Thread(target=client.ask)
     asking.start()
     until(lambda: client.engine.running)
-    answer = client.send({"turbo": "on"}, path="/v1/turbo")
-    assert json.loads(answer.read())["message"] == "turbo mode on from the next answer on"
+    answer = client.send({"turbo": how}, path="/v1/turbo")
+    assert json.loads(answer.read())["message"] == f"{mode} on from the next answer on"
     assert client.engine.running and not client.engine.turbo
     asking.join()
     until(lambda: client.engine.turbo)

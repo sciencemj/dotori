@@ -130,7 +130,7 @@ const setStatus = (_, text) => told.push(text ?? null), notify = (...all) => tol
 const ctx = {{ ui: {{ setStatus, notify }} }};
 extension(pi);
 await pi.session_start({{}}, ctx);
-for (const how of ["on", "", "of", " off "]) await pi.turbo.handler(how, ctx);
+for (const how of ["on", "", "of", "extreme", " off "]) await pi.turbo.handler(how, ctx);
 told.push(pi.turbo.getArgumentCompletions("of"), pi.turbo.getArgumentCompletions("on"));
 console.log(JSON.stringify(told));
 """
@@ -154,7 +154,9 @@ def test_turbo_mode_inside_pi():
         ["turbo mode on", "info"],
         "turbo mode on",
         ["turbo mode on", "info"],
-        ["Turbo mode: turbo must be one of: on, off.", "error"],
+        ["Turbo mode: turbo must be one of: on, extreme, off.", "error"],
+        "extreme turbo mode on",
+        ["extreme turbo mode on", "info"],
         None,
         ["turbo mode off", "info"],
         [{"value": "off", "label": "off"}],

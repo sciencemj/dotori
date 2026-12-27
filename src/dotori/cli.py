@@ -74,7 +74,11 @@ def turbo_mode(engine: Any) -> str:
     but = f", but the GPU stops at every layer: {engine.trouble}" if engine.trouble else ""
     if engine.turbo.experts < 8 and not engine.matrices:
         but += ", with 8 experts: fewer need the calibrated matrices"
-    return f"turbo mode on{but}"
+    return f"{turbo_name(engine)} on{but}"
+
+
+def turbo_name(engine: Any) -> str:
+    return "extreme turbo mode" if engine.turbo.experts < 8 else "turbo mode"
 
 
 class Chat:
@@ -140,7 +144,7 @@ class Chat:
         self.effort = settings.check("think", effort)
 
     def switch(self, turbo: str) -> None:
-        """Turbo mode "on" or "off", for this conversation."""
+        """Turbo mode "on", "extreme" or "off", for this conversation."""
         self.args.turbo = settings.check("turbo", turbo)
         self.tune()
 
@@ -417,7 +421,8 @@ def arguments(given: list[str] | None = None) -> Any:
                 metavar="|".join(setting.choices) or ("N" if setting.high else name.upper()),
                 help=setting.about,
             )
-    parser.add_argument("--max-prompt", help=argparse.SUPPRESS)  # see settings.OLD
+    for name in settings.OLD:
+        parser.add_argument(f"--{name.replace('_', '-')}", help=argparse.SUPPRESS)
     args: Any = parser.parse_args(own)
     word = args.question[0] if len(args.question) == 1 else ""
     args.command = word if word in ("serve", "settings", "setup") else "chat"
@@ -429,10 +434,11 @@ def arguments(given: list[str] | None = None) -> Any:
         if any(getattr(args, name) != value for name, value in values.items()):
             parser.error("a flag counts for one run; change it on the settings screen instead")
         return args
-    if args.max_prompt is not None or settings.OLD in wrong:
-        print(settings.OLD, file=sys.stderr)
+    for name, told in settings.OLD.items():
+        if getattr(args, name) is not None or told in wrong:
+            print(told, file=sys.stderr)
     # never start without, say, the API key that the file was meant to ask for
-    if wrong := [w for w in wrong if w != settings.OLD]:
+    if wrong := [w for w in wrong if w not in settings.OLD.values()]:
         parser.error(f"{settings.path()}: {'; '.join(wrong)}. `dotori settings` mends it")
     return args
 

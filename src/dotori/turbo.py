@@ -6,8 +6,9 @@
 - `nearby`: experts that are in memory count a little more when a layer chooses. Then few have to
   come from the SSD, but an answer also depends a little on what was said before it.
 - `short`: the guesses at the next words are chosen from a short list (see `Draft.shorten`).
-- `experts`: how many run for a word, of the 8 that the model was trained with. Fewer than 8 only
-  with better matrices: then 5 answer questions as well as 8 did without those.
+- `experts`: how many run for a word, of the 8 that the model was trained with. Extreme turbo mode
+  has 5, if there are better matrices: then they answer questions as well as 8 did without those.
+  But where a thought could end they go on more often, so a long one may take longer in all.
 - `trims`: small savings, see `Engine.layers` and `Qwen4.choose`.
 
 Prompts are read without any of this.
@@ -44,6 +45,7 @@ SHORT = 40960  # so many words, the most common ones, are in the short list; and
 FIRST = 6  # layers that are handed over one by one, so that the GPU starts soon (`trims`)
 BUNCH = 4  # layers that are handed over together
 PATIENCE = 300_000  # looks at the box until the GPU gives up: about 50 ms
+EXTREME = 5  # experts for a word in extreme turbo mode
 LIBRARY = Path(__file__).with_name("nonstop.dylib")
 
 
@@ -52,16 +54,17 @@ class Turbo:
     nonstop: bool = True
     nearby: bool = True
     short: bool = True
-    experts: int = 5  # without better matrices (see `Engine`) all 8 run
+    experts: int = 8  # fewer only with better matrices (see `Engine`), else all 8 run
     trims: bool = True
 
 
 def turbo(settings: Any) -> Turbo | None:
     """As the settings have it."""
-    if settings.turbo != "on":
+    if settings.turbo == "off":
         return None
     on = {k: getattr(settings, f"turbo_{k}") == "on" for k in ("nonstop", "nearby", "short")}
-    return Turbo(**on, trims=settings.turbo_trims == "on", experts=int(settings.turbo_experts))
+    experts = EXTREME if settings.turbo == "extreme" else Turbo.experts
+    return Turbo(**on, trims=settings.turbo_trims == "on", experts=experts)
 
 
 def short_list(folder: Path) -> np.ndarray | None:

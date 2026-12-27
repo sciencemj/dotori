@@ -69,8 +69,10 @@ GROUPS = {
             "off",
             "Turbo mode",
             "make the words of an answer come faster, in the ways that `Turbo mode in detail` "
-            "lists. In our tests the answers were as good as without it",
-            ("on", "off"),
+            "lists. extreme: also only 5 of 8 experts work on a word (with the calibrated "
+            "matrices). That is the fastest for short answers, but the model ends its thoughts "
+            "later, so with thinking an answer may take longer in all",
+            ("on", "extreme", "off"),
         ),
     },
     "Turbo mode in detail": {
@@ -95,14 +97,6 @@ GROUPS = {
             "in turbo mode: guess the next words only among the most common ones and all Korean "
             "ones. The answers stay the same",
             ("on", "off"),
-        ),
-        "turbo_experts": Setting(
-            "5",
-            "Experts for a word",
-            "in turbo mode: how many experts of a layer work on a word of an answer. The model was "
-            "trained with 8. Fewer are faster, and count only with the calibrated matrices: with "
-            "both, 5 answered as well as 8 without. Questions are always read with 8",
-            ("5", "6", "8"),
         ),
         "turbo_trims": Setting(
             "on",
@@ -194,8 +188,13 @@ GROUPS = {
 }
 FOLDED = "Turbo mode in detail", "Server", "Advanced"  # on the screen, until they are opened
 SETTINGS = {name: s for group in GROUPS.values() for name, s in group.items()}
-# of 0.2.0; who still has it is told so, and all goes on
-OLD = "max_prompt is no longer a setting and is ignored; context is the longest conversation"
+# of 0.2.0 and 0.5.1; who still has one is told so, and all goes on
+OLD = {
+    "max_prompt": "max_prompt is no longer a setting and is ignored; context is the longest "
+    "conversation",
+    "turbo_experts": "turbo_experts is no longer a setting and is ignored; turbo is on (8 experts) "
+    "or extreme (5)",
+}
 
 
 def check(name: str, value: Any) -> Any:
@@ -288,7 +287,7 @@ def load() -> tuple[dict[str, Any], list[str]]:
                 raise ValueError("must be a number or a text")
             values[name] = check(name, value)
         except KeyError:
-            wrong.append(OLD if name == "max_prompt" else f"{name} is not a setting")
+            wrong.append(OLD.get(name, f"{name} is not a setting"))
         except ValueError as error:
             wrong.append(f"{name} {error}")
     return values, wrong

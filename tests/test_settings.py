@@ -127,16 +127,27 @@ def test_nothing_starts_with_a_broken_file_but_the_screen_opens(
     assert file.read_text() == text
 
 
+def test_the_experts_of_turbo_mode_that_0_5_1_had_are_ignored_with_a_word(
+    file: Path, capsys: pytest.CaptureFixture[str]
+):
+    write(file, '{"turbo": "on", "turbo_experts": "6"}')
+    assert arguments([]).turbo == "on"
+    assert capsys.readouterr().err == f"{settings.OLD['turbo_experts']}\n"
+    write(file, "{}")
+    assert arguments(["--turbo", "extreme", "--turbo-experts", "8"]).turbo == "extreme"
+    assert capsys.readouterr().err == f"{settings.OLD['turbo_experts']}\n"
+
+
 def test_the_longest_prompt_that_0_2_0_had_is_ignored_with_a_word(
     file: Path, capsys: pytest.CaptureFixture[str]
 ):
     write(file, '{"max_prompt": 30000, "port": 9000}')
     args = arguments(["serve"])
     assert (args.command, args.port, args.context) == ("serve", 9000, 64000)
-    assert capsys.readouterr().err == f"{settings.OLD}\n"
+    assert capsys.readouterr().err == f"{settings.OLD['max_prompt']}\n"
 
     async def use(screen: Settings, press: Any) -> None:
-        assert settings.OLD in say(screen, "#note")
+        assert settings.OLD["max_prompt"] in say(screen, "#note")
         await go_to(screen, press, "port")
         assert screen.change("9001") and json.loads(file.read_text()) == {"port": 9001}
 
@@ -145,7 +156,7 @@ def test_the_longest_prompt_that_0_2_0_had_is_ignored_with_a_word(
     assert capsys.readouterr().err == ""
 
     assert arguments(["serve", "--max-prompt", "30000"]).context == 64000
-    assert capsys.readouterr().err == f"{settings.OLD}\n"
+    assert capsys.readouterr().err == f"{settings.OLD['max_prompt']}\n"
     write(file, '{"max_prompt": 30000, "port": 0}')  # what else is wrong still counts
     with pytest.raises(SystemExit):
         arguments(["serve"])
