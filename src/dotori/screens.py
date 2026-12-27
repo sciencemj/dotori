@@ -10,6 +10,7 @@ import time
 from collections import Counter
 from collections.abc import Callable, Collection, Iterable, Iterator
 from concurrent.futures import ThreadPoolExecutor
+from functools import lru_cache
 from pathlib import Path
 from queue import Empty, SimpleQueue
 from typing import Any
@@ -336,7 +337,7 @@ class SettingsApp(Burrow[None]):
         self.push_screen(Settings(), lambda _: self.exit())
 
 
-MANY = 10  # experts dug up for a word, from which on the squirrel digs
+MANY = 6  # experts dug up for a word: from there on the squirrel digs. Turbo mode needs 2 to 7
 LOOKS = 15  # a second, at what the model has done
 SPARING = 3.0  # GB for experts: 1.5 GB less in all, answers were 12 to 16% slower than with 4.5
 STEPS = {
@@ -626,13 +627,24 @@ def ground(held: list[tuple[int, int]], new: set[tuple[int, int]], layers: int =
     return text
 
 
+@lru_cache(128)
+def picture(p: Pose) -> tuple[np.ndarray, list[Strip]]:
+    """The squirrel, kept: to paint it takes 2 ms, in which the model has to wait for Python."""
+    pixels = paint(p)
+    return pixels, strips(pixels)
+
+
+@lru_cache(1024)
+def colours(above: tuple[int, int, int], below: tuple[int, int, int]) -> Style:
+    return Style(color=Color.from_rgb(*above), bgcolor=Color.from_rgb(*below))
+
+
 def strips(pixels: np.ndarray) -> list[Strip]:
     """A picture as lines of letters that hold two pixels each, one above the other."""
     lines = []
     for above, below in zip(pixels[::2].tolist(), pixels[1::2].tolist(), strict=True):
         line = [
-            Segment("▀", Style(color=Color.from_rgb(*a), bgcolor=Color.from_rgb(*b)))
-            for a, b in zip(above, below, strict=True)
+            Segment("▀", colours(tuple(a), tuple(b))) for a, b in zip(above, below, strict=True)
         ]
         lines.append(Strip(line, pixels.shape[1]).simplify())
     return lines
@@ -757,9 +769,9 @@ class Squirrel(Widget):
         new = pose(what, self.n, self.turned, thinks)
         if new == self.shown:
             return
-        self.shown, before, self.pixels = new, self.pixels, paint(new)
+        before = self.pixels
+        self.shown, (self.pixels, self.strips) = new, picture(new)
         if rows := (np.flatnonzero((self.pixels != before).any((1, 2))) // 2).tolist():
-            self.strips = strips(self.pixels)
             self.refresh(Region(0, self.sky + rows[0], WIDE, rows[-1] - rows[0] + 1))
 
     @property

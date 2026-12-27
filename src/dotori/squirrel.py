@@ -9,7 +9,7 @@ import numpy as np
 from dotori.acorn import COLOURS, INK, NEXT, SOIL
 
 WIDE, HIGH = 34, 34  # pixels; a letter holds two, one above the other
-A_SECOND = 6  # pictures
+A_SECOND = 4  # pictures
 
 BODY = """
 ...kkkk.................
@@ -115,7 +115,8 @@ CHEER = (
 
 
 def pose(mode: str, n: int, turned: int = 99, cloud: bool = False) -> Pose:
-    """Picture `n` of what it does. `turned`: how many pictures ago it was done with a page."""
+    """Picture `n` of what it does. `turned`: how many pictures ago it was done with a page.
+    There are few different ones, so that each is painted once and then kept."""
     if mode == "cheer":
         up, down, lean, head, turn, arm, feet = CHEER[min(n, len(CHEER) - 1)]
         return Pose(up, down, lean, head, turn, arm, feet, (arm[0] + 2, arm[1] - 1), wave=n, sway=2)
@@ -129,12 +130,12 @@ def pose(mode: str, n: int, turned: int = 99, cloud: bool = False) -> Pose:
         page = turned + 1 if turned < 3 else 0
         return Pose(
             head=2, turn=-4, arm=(1, -1 if page else 1), other=(2, 1), book=(18, 8), page=page,
-            wave=n // 3 % 12, blink=n % 23 == 22,
+            wave=n // 2 % 12, blink=n % 24 == 20,
         )  # fmt: skip
-    bubble = min(n // 2 + 1, 4 + n // 3 % 4) if cloud else 0
+    bubble = (n + 1 if n < 3 else 4 + n // 2 % 4) if cloud else 0
     if mode == "think":
         return Pose(
-            head=-1, arm=(-2, -4 + (n % 12 < 2)), wave=n // 2 % 12, sway=4, blink=n % 19 == 18,
+            head=-1, arm=(-2, -4 + (n % 12 < 2)), wave=n // 2 % 12, sway=4, blink=n % 24 == 18,
             cloud=bubble,
         )  # fmt: skip
     if mode == "dig":
@@ -145,14 +146,14 @@ def pose(mode: str, n: int, turned: int = 99, cloud: bool = False) -> Pose:
             wave=n % 12, sway=4, cloud=bubble,
         )  # fmt: skip
     if mode == "eat":
-        i, wave = n % 18, n // 2 % 12
-        if i < 13:
+        i, wave = n % 12, n % 12
+        if i < 9:
             return Pose(head=1 + i % 2, arm=(0, -(i % 2)), nut=True, wave=wave)
         return Pose(head=-1, arm=(0, 2), nut=True, wave=wave, sniff=i % 2)  # it chews and looks up
-    i = n % 60  # it waits, and moves little: each new picture takes a bit of work
+    i = n % 40  # it waits, and moves little: each new picture takes a bit of work
     return Pose(
-        down=int(i % 30 > 14), head=int(i % 30 > 14), blink=i in (20, 47), ear=-(i == 33),
-        sniff=-(i in (40, 42)),
+        down=int(i % 20 > 9), head=int(i % 20 > 9), blink=i in (13, 31), ear=-(i == 22),
+        sniff=-(i in (26, 28)),
     )  # fmt: skip
 
 
