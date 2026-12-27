@@ -145,7 +145,7 @@ def engine(
 ) -> Iterator[qwen4_engine.Engine]:
     tiny(tmp_path)
     monkeypatch.setattr(qwen4_engine, "AHEAD", 128)
-    monkeypatch.setattr(qwen4_engine.Qwen4, "CUT", 40)
+    monkeypatch.setattr(qwen4_engine.Qwen4, "CHOOSE", 40)
     expert = 3 * (HIDDEN * D // 2 + 4 * HIDDEN * D // 64)
     # Of 128 experts 70 fit, so they come and go.
     made = qwen4_engine.Engine(tmp_path, pool_gb=70 * expert / 1e9, step=150, kv_bits=request.param)
@@ -293,16 +293,80 @@ def test_a_long_text_in_pieces_does_not_change_a_bit(tmp_path: Path, bits: int):
 
     def say() -> Any:
         state = engine.state()
-        # answers 512, 512, 569; blocks in pieces of 128, the last time 129; then all at once
+        # blocks are chosen by 128 questions at a time, the last time by 129; then by all
         cuts = (0, 2048, 3641, 4282, 4299, 4300)
         return [
             np.array(engine.read(text[a:b], state).astype(mx.float32)) for a, b in pairwise(cuts)
         ]
 
     pieces = say()
-    engine.model.CUT = engine.model.CHOOSE = 1 << 20
+    engine.model.CHOOSE = 1 << 20
     assert all((a == b).all() for a, b in zip(pieces, say(), strict=True))
     engine.close()
+
+
+@pytest.mark.parametrize("bits", [16, 8, 4])
+def test_each_question_of_a_long_text_reads_just_its_own_blocks(bits: int):
+    """Against the same in float32 with a mask, in the shapes of the real model."""
+    m, n, S = object.__new__(qwen4_engine.Qwen4), 700, 300
+    m.kv_bits, m.heads, m.kv, m.hd, m.block, m.budget = bits, 16, 2, 256, 4, 256
+    m.ih, m.id, m.rope = 4, 128, {"dims": 64, "traditional": False, "base": 1e7}
+
+    def some(*shape: int) -> Any:
+        return mx.random.normal(shape, dtype=mx.bfloat16)
+
+    s, L = [None, None, None, None, 0, None], {"back": [None] * 4 + [mx.ones(128, mx.bfloat16)]}
+    for at, count in ((0, n), (n, S)):  # the first questions have fewer blocks than they may read
+        q, k, v = some(1, 16, count, 256), some(1, 2, count, 256), some(1, 2, count, 256)
+        # above 0, or many blocks would fit equally badly, and any of them would be right
+        iq, ik = mx.abs(some(1, 4, count, 128)), mx.abs(some(1, count, 128))
+        said = m.recall(L, s, at, q, k, v, iq, ik).astype(mx.float32)
+        end, blocks = at + count, (at + count) // 4
+        fit = mx.maximum(iq.astype(mx.float32) @ s[3][:, None, :blocks].astype(mx.float32).mT, 0)
+        order, there = np.array(fit.sum(axis=1)[0]), np.zeros((count, end), bool)
+        for i in range(count):
+            past = (at + i + 1) // 4
+            for b in [*np.argsort(-order[i, :past])[:64], past]:
+                there[i, b * 4 : min(b * 4 + 4, at + i + 1)] = True
+        k, v = (mx.repeat(m.kept(x, slice(end)).astype(mx.float32), 8, axis=1) for x in s[:2])
+        score = q.astype(mx.float32) @ k.mT / 16
+        want = mx.softmax(mx.where(mx.array(there), score, -mx.inf), axis=-1) @ v
+        assert mx.abs(said - want).max() < 0.01 * mx.abs(want).max()
+        assert mx.abs(said - want).mean() < 0.005 * mx.abs(want).mean()
+
+
+def test_adding_up_the_experts_answers_rounds_as_mlx_does(engine: qwen4_engine.Engine):
+    S, top, d = 300, 8, 512
+    rows = np.random.default_rng(6).permutation(S * top).astype(np.uint32)
+    x = mx.random.normal((S * top, 1, d), dtype=mx.bfloat16)
+    share = mx.softmax(mx.random.normal((1, S, top)), axis=-1)
+    apart = x[mx.array(rows)].reshape(1, S, top, d) * share[..., None]
+    want = apart.sum(axis=-2).astype(x.dtype)
+    assert (engine.model.weigh(x, mx.array(rows), share) == want).all()
+
+
+def test_a_long_text_does_not_read_again_what_the_pool_kept(
+    engine: qwen4_engine.Engine, monkeypatch: pytest.MonkeyPatch
+):
+    pool, reads, real = engine.pool, [0], os.preadv
+
+    def count(*a: Any) -> int:
+        reads[0] += 1
+        return real(*a)
+
+    monkeypatch.setattr(os, "preadv", count)
+    text = np.random.default_rng(7).integers(1, 256, 150 * 6).tolist()
+    each = (pool.slots - 2 * pool.experts) // pool.layers
+    assert each
+    state = engine.state()
+    for i in range(0, len(text), 150):
+        engine.read(text[i : i + 150], state, answer=False)
+        kept = [layer for layer, _ in pool.where]
+        assert all(kept.count(layer) == each for layer in range(pool.layers))
+    before = [*pool.where]
+    reads[0] = 0
+    engine.read(text[:150], state, answer=False)
+    assert reads[0] <= pool.layers * pool.experts - len(before)
 
 
 def test_with_half_the_bits_a_text_takes_about_half_the_memory(engine: qwen4_engine.Engine):

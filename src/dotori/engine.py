@@ -247,7 +247,15 @@ class Pool:
         """Copy the most used experts of a desk to the pool, for the answer that follows.
         Then clear the desk."""
         copies, first = [], layer % 2 * self.experts
-        for e in experts[: (self.slots - 2 * self.experts) // self.layers]:
+        for load in self.desks[layer % 2].values():
+            load.ready.wait()  # a wrong read may still be writing here
+        # What the layer kept of the last piece makes room, or the experts of the next layers would
+        # have to: they were used longest ago, and are needed now.
+        most = experts[: (self.slots - 2 * self.experts) // self.layers]
+        for e in set(range(self.experts)).difference(most):
+            if (slot := self.where.pop((layer, e), None)) is not None:
+                self.free.append(slot)
+        for e in most:
             if (layer, e) in self.where:
                 self.where.move_to_end((layer, e))
                 continue
@@ -256,8 +264,6 @@ class Pool:
             self.where[layer, e] = slot
         for copy in copies:
             copy.ready.wait()
-        for load in self.desks[layer % 2].values():
-            load.ready.wait()  # a wrong read may still be writing here
         self.desks[layer % 2] = {}
 
     def here(self, layer: int) -> mx.array:
@@ -394,7 +400,8 @@ class Engine:
     ):
         """`fast_gpu`: more speed for more power, see `Keeper`.
         `kv_bits`: how exactly attention remembers a text, 4, 8 or 16. 16 takes 1.8 times the
-        memory of 8, 4 about half of it. 16 says to the last bit what mlx-lm says.
+        memory of 8, 4 about half of it. 16 says to the last bit what mlx-lm says,
+        up to 2,048 tokens; longer texts are rounded differently.
         `draft`: `stream` checks several words at once that a small extra layer guesses, if the
         folder has it (mtp.safetensors). It takes 0.5 GB, from the first `stream` on.
         `turbo`: faster words from `stream`, which may be a little different ones, see turbo.py.
@@ -457,7 +464,7 @@ class Engine:
         ends = config.get("eos_token_id", m.eos)
         self.ends = set(ends if isinstance(ends, list) else [ends])
         # Tokens of a prompt read at once. 512 instead of 2,048 saves 0.4 GB, but takes 1.8 times
-        # as long.
+        # as long. 4,096 takes 0.5 GB more and gains 0 to 4%: the GPU is the limit, not the SSD.
         self.step, self.keeper = step, Keeper() if fast_gpu else None
         self.guess, self.failures, self.run = True, 0, m.top
         # rows of the word groups of the next piece of a long text, and what brings them
@@ -863,12 +870,11 @@ class Engine:
             pool.wait(layer, used)
         self.spent["ssd"] += now() - t
         order = np.argsort(flat, kind="stable")
-        back = np.empty_like(order)
-        back[order] = np.arange(len(order))
+        back = np.empty(len(order), np.uint32)
+        back[order] = np.arange(len(order), dtype=np.uint32)
         rows = x.reshape(S, 1, -1)[mx.array(order // top)]
         out = m.experts(rows, mx.array(where[flat[order]].astype(np.uint32)), bank, ordered=True)
-        out = out[mx.array(back)].reshape(1, S, top, -1)
-        out = (out * share[..., None]).sum(axis=-2).astype(x.dtype)
+        out = m.weigh(out, mx.array(back), share)
         if long:
             mx.eval(out)
             pool.keep(layer, used)
