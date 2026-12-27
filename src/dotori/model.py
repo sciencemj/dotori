@@ -16,13 +16,13 @@ import copy
 import math
 from collections.abc import Iterator
 from contextlib import contextmanager
-from itertools import pairwise
 from typing import Any
 
 import mlx.core as mx
 import mlx.nn as nn
 import numpy as np
 
+from dotori.blocks import choose
 from dotori.turbo import BONUS, OVER
 
 EPS = 1e-6
@@ -327,8 +327,6 @@ class State:
 
 
 class Qwen4:
-    CHOOSE = 128  # questions that choose their blocks at once
-
     def __init__(self, config: dict[str, Any], weights: dict[str, mx.array], kv_bits: int = 16):
         """`kv_bits`: how exactly keys and values are remembered. 16 is how they are made."""
         c, self.kv_bits = config["text_config"], kv_bits
@@ -688,23 +686,13 @@ class Qwen4:
                 key = self.turn(key[:, None], mx.array(places[:, s[4] * r : blocks * r : r]))[:, 0]
             s[2] = mx.contiguous(s[2][:, new * r : n - s[4] * r]) if n % r else None
             s[3], s[4] = grow(s[3], s[4], key), blocks
-        keys = s[3][:, None, :blocks].astype(mx.float32).swapaxes(-1, -2)
-
-        def choose(iq: mx.array, first: int) -> mx.array:
-            """The blocks that the questions from the token `first` on read, (questions, blocks). If
-            there are too few, the others are one that is not there."""
-            at = mx.arange(first, first + iq.shape[2])[:, None]
-            score = mx.maximum(iq.astype(mx.float32) @ keys, 0).sum(axis=1)[0]
-            past = (at + 1) // r  # blocks that end before or at each question
-            score = mx.where(mx.arange(blocks) < past, score, -mx.inf)
-            best = mx.argpartition(-score, self.budget // r - 1, axis=-1)[:, : self.budget // r]
-            fits = mx.take_along_axis(score, best, axis=-1) > -mx.inf
-            return mx.concatenate([mx.where(fits, best, blocks + 1), past], axis=-1)
-
+        if S > FEW:  # MLX holds all that a calculation needs until the calculation is done
+            mx.eval([a for a in s[:4] if a is not None])
+        best = choose(iq[0], s[3][0, :blocks], n - S, self.budget // r, r)
         out: list[mx.array] = []
         if S <= FEW:
             for a in range(S):
-                read = choose(iq[:, :, a : a + 1], n - S + a)[..., None] * r + mx.arange(r)
+                read = best[a, :, None] * r + mx.arange(r)
                 rows = mx.minimum(read.reshape(-1), n - 1)
                 k, v = self.kept(s[0], rows), self.kept(s[1], rows)
                 fits = read.reshape(1, 1, 1, -1) <= n - S + a
@@ -714,16 +702,9 @@ class Qwen4:
                     )
                 )
             return mx.concatenate(out, axis=2)
-        # One thing after the other: MLX holds all that a calculation needs on its way until the
-        # calculation is done.
-        mx.eval(keys, [a for a in s[:4] if a is not None])
-        # never one question alone: MLX rounds that differently
-        for a, b in pairwise([*range(0, S - 1, self.CHOOSE), S]):
-            out.append(choose(iq[:, :, a:b], n - S + a).astype(mx.uint32))
-            mx.eval(out[-1])
         none = [mx.zeros(1)] * 2 if self.kv_bits == 16 else []  # no scales
         return READ(
-            inputs=[q, *s[0], *none, *s[1], *none, mx.concatenate(out), n - S, scale],
+            inputs=[q, *s[0], *none, *s[1], *none, best, n - S, scale],
             template=[
                 ("T", q.dtype),
                 ("D", self.hd),
