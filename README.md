@@ -332,7 +332,7 @@ without them:
 The prompts of 2,600 and 16,000 tokens were measured while the screen kept the GPU busy, which costs about a sixth of
 the speed, and the first four speeds with MLX 0.32.5. All else is from MLX 0.33.0, the rows with 48,000 tokens or more
 with other programs open. Since then long texts take less memory: at most 8.5 GB up to 64,000 tokens and 9.3 GB up to 128,000.
-They are read faster too: 16,000 tokens in 22 s, 64,000 in 1 min 44 s, 128,000 in 3 min 53 s.
+They are read faster too: 16,000 tokens in 23 s, 64,000 in 1 min 41 s, 128,000 in 3 min 30 s.
 
 The pool of experts always has the same size. What grows with the length of the text is the rest, and only slowly:
 
@@ -391,7 +391,9 @@ prompt is read up to 2,048 tokens at a time. That takes nearly every expert, so 
 GPU works on this one.
 
 In a long text each token looks back at 2,052 others at most, those that fit it best. Only these are read from the memory of the
-conversation, so this step takes the same time after 100,000 tokens as after 10,000; only choosing them takes longer.
+conversation, so this step takes the same time after 100,000 tokens as after 10,000; only choosing them takes
+longer. An M5 does that with its matrix units, from macOS 26.2 on. Other Macs do it without them, which on this Mac took
+2.5 times as long as with them, but less than half as long as before.
 
 ### Without stops
 
@@ -414,7 +416,7 @@ The SSD is only read, never written to.
 
 With `--turbo off --matrices off` the answers are those of the 4-bit model: with the same order of operations, all 108 checked steps were equal to Apple's
 mlx-lm to the last bit. The engine normally joins some multiplications to be faster, and reads texts of more than 2,048 tokens in
-its own way. Both change the rounding a little; over 49,000 tokens of mixed text the second changed the loss by -0.0006 ± 0.0024.
+its own way. Both change the rounding a little; over 49,000 tokens of mixed text the second changed the loss by -0.0018 ± 0.0024.
 It also remembers a conversation in 8 bits instead of 16 (`kv_bits`), which saves 0.6 GB at the limit. In a test with
 16,000 tokens that changed the answers no more than the rounding does.
 With `kv_bits` 4 a conversation of 64,000 tokens takes at most 8.1 GB instead of 8.4. The wording of answers changes, but 448 of 482
