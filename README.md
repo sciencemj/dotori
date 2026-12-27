@@ -52,6 +52,11 @@ as high as it has experts in memory, and bright where one was just fetched from 
 experts in memory (`acorns`) and how many each token of the answer needed from the SSD on average (`dug up a word`). While
 it answers, the speed stands below the text. Given a question, or in a pipe, dotori only prints text.
 
+In a window of at least 110 columns and 30 lines a squirrel sits beside the conversation and shows what the model is at: it
+reads a longer question in a book, has a thought bubble while the model thinks, digs while many experts come from the SSD,
+eats while most are in memory, and jumps when the answer is done. `squirrel` set to `off` in the settings takes it away, and
+then it takes no work either.
+
 `/clear` starts a new conversation, and `/continue` lists the last 20 to go on with one, also after dotori was closed.
 Conversations are kept on your Mac in `~/.local/state/dotori/conversations`, one file each that only you can read. dotori does
 not delete them; delete those you do not want to keep. A single question and scripts leave none.

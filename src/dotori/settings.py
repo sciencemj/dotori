@@ -115,6 +115,13 @@ GROUPS = {
             "recommends. That fills the conversation sooner; the oldest are then left out first",
             ("on", "off"),
         ),
+        "squirrel": Setting(
+            "on",
+            "Squirrel",
+            "in a conversation: a squirrel beside it shows what the model is at, if the window has "
+            "at least 110 columns and 30 lines. off: it is not there at all and takes no work",
+            ("on", "off"),
+        ),
     },
     "Server": {
         "host": Setting(
