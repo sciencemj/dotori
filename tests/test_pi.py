@@ -138,7 +138,7 @@ console.log(JSON.stringify(told));
 
 @pytest.mark.skipif(not shutil.which("node"), reason="needs Node.js, as pi does")
 def test_turbo_mode_inside_pi():
-    server = start(Tokenizer(), Engine, api_key="k")
+    server = start(Tokenizer(), Engine, api_key="k", turbo="off")
     try:
         provider = json.dumps(pi.provider(of(port=server.server_port)))
         env = {**os.environ, "DOTORI_PI": provider, pi.KEY: "k"}

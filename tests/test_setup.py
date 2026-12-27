@@ -65,10 +65,10 @@ def test_enter_alone_takes_the_defaults(file: Path):
         await press("enter")
         assert rows(screen)[1].startswith("low")
         await press("enter")
-        assert "Turbo" in say(screen, "#title") and rows(screen)[0].startswith("Off")
+        assert "Turbo" in say(screen, "#title") and rows(screen)[0].startswith("On")
         await press("enter")
         about = say(screen, "#about")
-        assert "Model folder download" in about and "Turbo mode off" in about
+        assert "Model folder download" in about and "Turbo mode on" in about
         assert not file.exists()
         await press("enter")
 
@@ -83,7 +83,7 @@ def test_what_was_chosen_is_saved_and_a_step_can_be_taken_back(file: Path):
         await press("enter", "up", "enter", "down", "enter", "down", "enter")
         about = say(screen, "#about")
         assert "3.0 GB" in about and "16,000 tokens" in about and "Thinking xhigh" in about
-        assert "Turbo mode on" in about
+        assert "Turbo mode extreme" in about
         await press("escape", "escape")
         assert "Thinking" in say(screen, "#title") and screen.list.highlighted == 3
         await press("up", "up", "enter")
@@ -95,7 +95,7 @@ def test_what_was_chosen_is_saved_and_a_step_can_be_taken_back(file: Path):
         "pool_gb": 3.0,
         "context": 16000,
         "think": "low",
-        "turbo": "on",
+        "turbo": "extreme",
     }
 
 

@@ -66,7 +66,7 @@ GROUPS = {
             ("on", "off"),
         ),
         "turbo": Setting(
-            "off",
+            "on",
             "Turbo mode",
             "make the words of an answer come faster, in the ways that `Turbo mode in detail` "
             "lists. extreme: also only 5 of 8 experts work on a word (with the calibrated "

@@ -13,8 +13,7 @@
 *Dotori* (도토리) is Korean for acorn. A squirrel buries its acorns and digs up only the ones it needs; this engine does
 that with the experts of a large model. **D**isk-**O**ffloaded **T**ransformer, **O**n-demand **R**outed **I**nference.
 
-Run **Qwen4-35B-A3B** on an Apple Silicon Mac in **about 7.2 GB of memory**, at about 25 to 30 tokens a second, or 40 to 60 in
-[turbo mode](#turbo-mode).
+Run **Qwen4-35B-A3B** on an Apple Silicon Mac in **about 7.2 GB of memory**, at about 40 to 50 tokens a second.
 
 [한국어](https://github.com/sciencemj/dotori/blob/main/README.ko.md) · [Model on Hugging Face](https://huggingface.co/sciencemj/Qwen4-35B-A3B-4bit-dotori-16GB-Mac)
 
@@ -32,8 +31,8 @@ uvx dotori
 ```
 
 The first start asks a few things step by step: whether to download the model (34 GB, into `~/.cache/huggingface`) or use a
-folder you have, how much memory it may take, how long a conversation may get, how long it thinks, and whether to use
-[turbo mode](#turbo-mode). After that it is ready in a few seconds.
+folder you have, how much memory it may take, how long a conversation may get, how long it thinks, and which
+[turbo mode](#turbo-mode) to use. After that it is ready in a few seconds.
 
 ```bash
 dotori "Why is the sky blue?"     # one question
@@ -360,8 +359,8 @@ thinking at `high` were not compared, so 8 stays the default.
 
 ### Turbo mode
 
-It makes the words of an answer come faster. It is off by default: set `turbo` to `on` or `extreme` in the
-[settings](#settings), or write `/turbo on` or `/turbo extreme` in a conversation. The frame around the question then says
+It makes the words of an answer come faster, and is on by default. Set `turbo` to `extreme` or `off` in the
+[settings](#settings), or write `/turbo extreme` or `/turbo off` in a conversation. The frame around the question then says
 `turbo mode on` or `extreme turbo mode on`. Prompts are read as without it.
 
 | `turbo` | experts for a word | good for |
@@ -382,8 +381,8 @@ has a large part in it:
 | `extreme` | 26,555 | 8 min 18 s | 1 |
 
 **What else it costs:** with "Prefer what is here" an answer depends a little on what was said before. With `extreme` it is
-also no longer what the model with all 8 experts would say. In our tests that made answers no worse: on 482 questions without
-thinking `extreme` was about as good ([below](#calibrated-matrices)), and it put about as many foreign words into Korean answers (4.7 in
+also no longer what the model with all 8 experts would say. In our tests neither made answers worse: of 482 questions without
+thinking `on` got 452 right, `extreme` 444, and the plain 4-bit model 448 ([below](#calibrated-matrices)); that may all be chance. `extreme` put about as many foreign words into Korean answers (4.7 in
 1,000 letters, against 5.0 with all 8 experts and 7.2 in version 0.4.0).
 
 ![Two time lines of the GPU while it makes one word. Without turbo mode it stops in every layer between choosing the experts and running 8 of them, and some come from the SSD. With extreme turbo mode it does not stop, runs 5 experts, nearly all of them from memory, and guesses the next words faster. That gives 1.9 to 2.5 times the words a second.](https://raw.githubusercontent.com/sciencemj/dotori/main/assets/turbo.en.svg)
@@ -397,7 +396,7 @@ switch for each under "Turbo mode in detail":
 | 2 | `turbo_nearby` | on | experts in memory count a little more when a layer chooses, so fewer come from the SSD | a little different |
 | 3 | `turbo_short` | on | guesses at the next words come from the 40,960 most common words and all Korean ones | the same |
 | 4 | `turbo_trims` | on | the GPU starts sooner, and the next layer's experts are guessed with smaller numbers | the same |
-| 5 | `turbo` | off | with `extreme` 5 experts of a layer work on a word. The model was trained with 8, and without the [matrices](#calibrated-matrices) all 8 work | different |
+| 5 | `turbo` | on | with `extreme` 5 experts of a layer work on a word. The model was trained with 8, and without the [matrices](#calibrated-matrices) all 8 work | different |
 
 "The same" is apart from rounding. With `turbo_nearby` an answer also depends a little on what was said before it, because that
 decides which experts are in memory. With `--turbo-nearby off` it does not.
