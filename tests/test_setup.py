@@ -56,8 +56,8 @@ def test_enter_alone_takes_the_defaults(file: Path):
         assert "The model" in say(screen, "#title") and "100 GB are free" in rows(screen)[0]
         await press("enter")
         assert rows(screen) == [
-            "Fast: 4.5 GB of experts (7.2 to 9.0 GB)",
-            "Sparing: 3.0 GB, slower (5.7 to 7.5 GB)",
+            "Fast: 4.5 GB of experts (7.2 to 8.6 GB)",
+            "Sparing: 3.0 GB, slower (5.7 to 7.1 GB)",
         ]
         assert "a square is 1 GB" in say(screen, "#store")
         await press("enter")

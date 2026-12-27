@@ -335,15 +335,15 @@ def test_the_screen_tells_the_memory_already_while_typing(monkeypatch: pytest.Mo
 
         assert store().startswith("■ " * 16 + "a square is 1 GB")
         assert "about 7.2 GB for a short question" in store() and "of 16 GB" in store()
-        assert "up to 9.0 GB for 64,000 tokens" in store() and "very slow" not in store()
+        assert "up to 8.6 GB for 64,000 tokens" in store() and "very slow" not in store()
         await go_to(screen, press, "context")
-        await press("enter", "ctrl+u", *"120000")
-        assert "up to 10.2 GB" in store() and "very slow" in store()
+        await press("enter", "ctrl+u", *"200000")
+        assert "up to 10.3 GB" in store() and "very slow" in store()
         await press("ctrl+u", "9")  # not a value yet
-        assert "up to 9.0 GB" in store()
+        assert "up to 8.6 GB" in store()
         await press("ctrl+u", *"8000", "enter")
-        assert screen.values["context"] == 8000 and "up to 7.8 GB" in store()
-        for name, most in (("draft", "7.3"), ("kv_bits", "7.4")):
+        assert screen.values["context"] == 8000 and "up to 7.9 GB" in store()
+        for name, most in (("draft", "7.4"), ("kv_bits", "7.5")):
             await go_to(screen, press, name)
             await press("right")
             assert f"up to {most} GB" in store()

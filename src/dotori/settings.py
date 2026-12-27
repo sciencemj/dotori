@@ -45,7 +45,7 @@ GROUPS = {
         "context": Setting(
             64000,
             "Longest conversation",
-            "longest conversation in tokens, with the answer. 1,000 tokens more take about 20 MB "
+            "longest conversation in tokens, with the answer. 1,000 tokens more take about 12 MB "
             "of memory",
             low=256,
             high=10**6,
@@ -184,9 +184,10 @@ GROUPS = {
         "kv_bits": Setting(
             "8",
             "Exactness of memory",
-            "how exactly a conversation is remembered. 16 takes 0.6 GB more after 56,000 tokens; "
-            "in a test it did not answer better",
-            ("8", "16"),
+            "how exactly a conversation is remembered. 16 takes 0.6 GB more after 56,000 tokens "
+            "and did not answer better in a test. 4 takes 0.3 GB less after 64,000 tokens, "
+            "but is little tested",
+            ("4", "8", "16"),
             unit="bits",
         ),
     },
@@ -248,11 +249,12 @@ def floor(values: Any, korean: bool) -> float:
 
 def memory(values: dict[str, Any]) -> tuple[float, float]:
     """About how many GB the whole program takes: for a short question, and at most, when a
-    conversation is as long as `context`. Fits what was measured from 4,000 to 128,000 tokens,
-    with answers in between, to about 0.1 GB; read in one go they took up to 0.4 GB less."""
+    conversation is as long as `context`. From 16,000 to 128,000 tokens, with answers in between, it
+    was at most 0.1 GB more and 0.2 less with 8 bits; the same with 4 up to 64,000. 16 bits are
+    calculated."""
     pool, draft = values["pool_gb"], values["draft"] == "on"
-    token = 22e-6 if values["kv_bits"] == "8" else 33e-6
-    return pool + 2 + 0.7 * draft, pool + 2.6 + 0.5 * draft + token * values["context"]
+    token = {"4": 7.2e-6, "8": 12.4e-6, "16": 22e-6}[values["kv_bits"]]
+    return pool + 2 + 0.7 * draft, pool + 2.8 + 0.5 * draft + token * values["context"]
 
 
 def ram_gb() -> float:
