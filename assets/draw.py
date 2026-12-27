@@ -285,10 +285,10 @@ def turbo(ko: bool) -> None:
     parts = [
         text(32, 80, "터보 모드 끔" if ko else "without turbo mode", more=' font-weight="600"'),
         *line(slow, 58, 8, (2, 1, 1), 110),
-        text(32, 226, "터보 모드 켬" if ko else "with turbo mode", more=' font-weight="600"'),
+        text(32, 226, "extreme 터보 모드" if ko else "with extreme turbo mode", more=' font-weight="600"'),
         *line(fast, 0, 5, (0, 1, 0), 54),
-        step(130 if ko else 180, 212, 1),
-        text(156 if ko else 206, 226, "40개 층을 한꺼번에 맡겨 멈추지 않음" if ko
+        step(174 if ko else 224, 212, 1),
+        text(200 if ko else 250, 226, "40개 층을 한꺼번에 맡겨 멈추지 않음" if ko
              else "all 40 layers handed over at once, no stops", SOFT, 14),
         step(72, 306, 2),
         step(436, 240, 3),
@@ -305,7 +305,7 @@ def turbo(ko: bool) -> None:
              else "Time runs from left to right. An example, not to scale. 4 is not drawn",
              SOFT, 14),
     ]  # fmt: skip
-    title = "단어 하나를 만드는 동안" if ko else "One word, without and with turbo mode"
+    title = "단어 하나를 만드는 동안" if ko else "One word, without and with extreme turbo mode"
     card("turbo", "ko" if ko else "en", 410, title, parts)
 
 

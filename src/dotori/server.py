@@ -22,7 +22,7 @@ from typing import Any
 from urllib.parse import urlsplit
 
 from dotori import web
-from dotori.settings import THINK, floor, sampling
+from dotori.settings import SETTINGS, THINK, floor, sampling
 
 MODEL = "qwen4-35b-a3b"
 LARGEST = 16 << 20  # bytes of a request
@@ -427,7 +427,7 @@ class Brain:
         )
 
     def switch(self, how: str) -> Future[None]:
-        """Turbo mode "on" or "off", from the next answer on."""
+        """Turbo mode "on", "extreme" or "off", from the next answer on."""
 
         def tune() -> None:
             from dotori.turbo import turbo
@@ -610,7 +610,7 @@ class Handler(BaseHTTPRequestHandler):
             raise Refusal(400, "The request is not JSON.") from None
 
     def turbo(self, how: str = "") -> None:
-        """Not of OpenAI's API: whether turbo mode is on, after it was turned `how`."""
+        """Not of OpenAI's API: which turbo mode is on, after it was set to `how`."""
         from dotori.cli import turbo_mode
 
         brain = self.server.brain
@@ -621,8 +621,7 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply(
                 {"turbo": how, "message": f"turbo mode {how} from the next answer on"}
             )
-        on = "on" if brain.engine.turbo else "off"
-        self.reply({"turbo": on, "message": turbo_mode(brain.engine)})
+        self.reply({"turbo": brain.args.turbo, "message": turbo_mode(brain.engine)})
 
     def models(self, _: bytes) -> None:
         if self.at("/v1/turbo"):
@@ -642,8 +641,9 @@ class Handler(BaseHTTPRequestHandler):
         if self.at("/v1/turbo"):
             body = self.read(sent)
             how = body.get("turbo") if isinstance(body, dict) else None
-            if how not in ("on", "off"):
-                raise Refusal(400, "turbo must be one of: on, off.", "turbo")
+            ways = SETTINGS["turbo"].choices
+            if how not in ways:
+                raise Refusal(400, f"turbo must be one of: {', '.join(ways)}.", "turbo")
             return self.turbo(how)
         if not self.at("/v1/chat/completions"):
             raise Refusal(404, "There are only GET /v1/models and POST /v1/chat/completions.")

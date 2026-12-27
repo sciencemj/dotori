@@ -386,7 +386,10 @@ def test_turbo_mode_can_be_switched(client: Client):
 
     assert turbo(method="GET") == {"turbo": "off", "message": "turbo mode off"}
     assert turbo({"turbo": "on"}) == {"turbo": "on", "message": "turbo mode on"}
-    assert client.engine.turbo.experts == 5 and turbo(method="GET")["turbo"] == "on"
+    assert client.engine.turbo.experts == 8 and turbo(method="GET")["turbo"] == "on"
+    said = {"turbo": "extreme", "message": "extreme turbo mode on"}
+    assert turbo({"turbo": "extreme"}) == said == turbo(method="GET")
+    assert client.engine.turbo.experts == 5
     for wrong in ({}, {"turbo": "yes"}, {"turbo": ["on"]}, [1], b"{"):
         assert turbo(wrong) == 400
     assert turbo({"turbo": "off"}, Content_Type="text/plain") == 415

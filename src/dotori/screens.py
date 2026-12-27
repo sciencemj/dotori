@@ -458,6 +458,7 @@ class Setup(Burrow[str]):
             return {
                 "Off: as the model was trained": {"turbo": "off"},
                 "On: faster": {"turbo": "on"},
+                "Extreme: the fastest words, but longer thoughts": {"turbo": "extreme"},
             }
         return {"Save, and start to talk": "start", "Only save": "saved"}
 
@@ -1076,14 +1077,14 @@ class Talk(Burrow[None]):
 
     def look_at_all(self) -> None:
         """The numbers around the conversation."""
-        from dotori.cli import memory_gb
+        from dotori.cli import memory_gb, turbo_name
 
         if not self.query("#status"):  # it is being closed
             return
         c = self.chat
         think = c.effort if c else self.args.think
         text = Text.assemble(SMALL, (" dotori", f"bold {INK}"), no_wrap=True, overflow="ellipsis")
-        self.question.border_title = "turbo mode on" if c and c.engine.turbo else ""
+        self.question.border_title = f"{turbo_name(c.engine)} on" if c and c.engine.turbo else ""
         text.append(f"   think {think} · {c.size if c else 0:,} / {self.args.context:,} ")
         self.tell("#status", text.append(f"tokens · {memory_gb():.1f} GB"))
 

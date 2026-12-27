@@ -16,8 +16,8 @@ export default function (pi) {
     return said;
   }
 
-  const show = (said, ctx) =>
-    ctx.ui.setStatus("dotori", said.turbo === "on" ? "turbo mode on" : undefined);
+  const NAMES = { on: "turbo mode on", extreme: "extreme turbo mode on" };
+  const show = (said, ctx) => ctx.ui.setStatus("dotori", NAMES[said.turbo]);
 
   pi.registerProvider("dotori", provider);
 
@@ -30,10 +30,10 @@ export default function (pi) {
   });
 
   pi.registerCommand("turbo", {
-    description: "Turbo mode of dotori: on, off, or what it is now",
+    description: "Turbo mode of dotori: on, extreme, off, or what it is now",
     getArgumentCompletions: (start) => {
       // Not a word that is all there: Enter would choose it from the list, and not send it.
-      const ways = ["on", "off"].filter((how) => how.startsWith(start) && how !== start);
+      const ways = ["on", "extreme", "off"].filter((how) => how.startsWith(start) && how !== start);
       return ways.length ? ways.map((how) => ({ value: how, label: how })) : null;
     },
     handler: async (args, ctx) => {

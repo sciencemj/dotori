@@ -47,7 +47,7 @@
 <path fill="#cf8233" d="M667 164h9v9h-9z"/>
 <path fill="#4f93d8" d="M680 112h108v44h-108z"/>
 <text x="734" y="130" fill="#241c17" font-size="14" text-anchor="middle">다음 단어</text><text x="734" y="148" fill="#241c17" font-size="14" text-anchor="middle">찍기</text>
-<text x="32" y="226" fill="#fbf1e3" font-size="15" font-weight="600">터보 모드 켬</text>
+<text x="32" y="226" fill="#fbf1e3" font-size="15" font-weight="600">extreme 터보 모드</text>
 <text x="32" y="250" fill="#c9b8a6" font-size="14">1층</text>
 <path fill="#a5917f" d="M32 258h60v44h-60z"/>
 <text x="62" y="285" fill="#241c17" font-size="14" text-anchor="middle">고르기</text>
@@ -81,8 +81,8 @@
 <path fill="#cf8233" d="M423 310h9v9h-9z"/>
 <path fill="#4f93d8" d="M436 258h52v44h-52z"/>
 <text x="462" y="285" fill="#241c17" font-size="14" text-anchor="middle">찍기</text>
-<path fill="#fbf1e3" d="M130 212h18v18h-18z"/><text x="139" y="226" fill="#241c17" font-size="14" text-anchor="middle">1</text>
-<text x="156" y="226" fill="#c9b8a6" font-size="14">40개 층을 한꺼번에 맡겨 멈추지 않음</text>
+<path fill="#fbf1e3" d="M174 212h18v18h-18z"/><text x="183" y="226" fill="#241c17" font-size="14" text-anchor="middle">1</text>
+<text x="200" y="226" fill="#c9b8a6" font-size="14">40개 층을 한꺼번에 맡겨 멈추지 않음</text>
 <path fill="#fbf1e3" d="M72 306h18v18h-18z"/><text x="81" y="320" fill="#241c17" font-size="14" text-anchor="middle">2</text>
 <path fill="#fbf1e3" d="M436 240h18v18h-18z"/><text x="445" y="254" fill="#241c17" font-size="14" text-anchor="middle">3</text>
 <path fill="#fbf1e3" d="M94 240h18v18h-18z"/><text x="103" y="254" fill="#241c17" font-size="14" text-anchor="middle">5</text>
