@@ -87,7 +87,7 @@
 <path fill="#fbf1e3" d="M436 240h18v18h-18z"/><text x="445" y="254" fill="#241c17" font-size="14" text-anchor="middle">3</text>
 <path fill="#fbf1e3" d="M94 240h18v18h-18z"/><text x="103" y="254" fill="#241c17" font-size="14" text-anchor="middle">5</text>
 <text x="286" y="319" fill="#c9b8a6" font-size="14">a short wait</text>
-<text x="510" y="276" fill="#fbf1e3" font-size="15" font-weight="600">1.6 to 2.1 times the words a second</text>
+<text x="510" y="276" fill="#fbf1e3" font-size="15" font-weight="600">1.9 to 2.5 times the words a second</text>
 <text x="510" y="296" fill="#c9b8a6" font-size="14">while it writes, measured on an M5</text>
 <path fill="#43362e" d="M32 336h776v1h-776z"/>
 <path fill="#cf8233" d="M32 351h12v12h-12z"/><text x="52" y="362" fill="#c9b8a6" font-size="14">expert that was in memory</text>

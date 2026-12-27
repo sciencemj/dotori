@@ -60,7 +60,7 @@ The model sees what it thought before its earlier answers, as Qwen recommends. T
 room gets short, the oldest thoughts are left out first; `keep_thoughts` set to `off` leaves out all of them.
 
 In a conversation `/think high` changes how long it thinks from the next answer on, and `/think` shows it. After such a
-change the next question reads the whole conversation again. `/turbo on` and `/turbo off` switch [turbo mode](#turbo-mode)
+change the next question reads the whole conversation again. `/turbo on`, `/turbo extreme` and `/turbo off` switch [turbo mode](#turbo-mode)
 for this conversation, and `/turbo` shows it. `/settings` opens the settings and Esc goes back to the
 conversation. Thinking, context length, sampling and turbo mode then count from the next answer on, the rest from the next
 start on.
@@ -141,7 +141,7 @@ for chunk in client.chat.completions.create(model="qwen4-35b-a3b", messages=ques
   (`data:image/jpeg;base64,...`), in requests of up to 16 MB. Web addresses are refused unless you set `web_pictures` to
   `on`: then whoever may use the server decides which addresses this Mac visits. It never visits those of your own
   network, and the pictures of a request may have 32 MB and take 60 seconds together.
-- **Turbo mode:** `GET /v1/turbo` says whether it is on, and `POST /v1/turbo` with `{"turbo": "on"}` or `"off"` switches it
+- **Turbo mode:** `GET /v1/turbo` says whether it is on, and `POST /v1/turbo` with `{"turbo": "on"}`, `"extreme"` or `"off"` switches it
   from the next answer on, for everyone who uses the server and until it ends.
 - **What it refuses:** videos, sound, `n` above 1, `response_format` (JSON mode), penalties and `logprobs`.
 - **How it chooses words:** as Qwen recommends, with temperature 1.0 and `top_p` 0.95, or 0.7 and 0.8 when it does not
@@ -176,7 +176,7 @@ dotori --turbo on pi --continue   # before `pi`: flags of dotori; behind it: opt
 The model is there as long as pi runs. If a `dotori serve` runs already, pi uses that one and leaves it running. A
 conversation may get 128,000 tokens long here, which takes up to 9.4 GB of memory; another `context` in the
 [settings](#settings), or `dotori --context 64000 pi`, goes before that. How long the model thinks comes from the settings
-too, and `/thinking` in pi changes it. `/turbo on` and `/turbo off` switch [turbo mode](#turbo-mode) from the next answer on, and `/turbo` shows it; while
+too, and `/thinking` in pi changes it. `/turbo on`, `/turbo extreme` and `/turbo off` switch [turbo mode](#turbo-mode) from the next answer on, and `/turbo` shows it; while
 it is on, the bottom of the screen says so. The files of pi stay as they are, so pi by itself does not know this model: go on with an earlier session by
 `dotori pi --session ...` or `dotori pi --continue`. What the server has to say is in `~/.local/state/dotori/pi.log`. Pictures
 need `dotori[pictures]`. pi sums up a conversation when less than 16,000 tokens are left (`compaction.reserveTokens` in its own settings), so keep `context` well above that.
@@ -231,19 +231,20 @@ depends on the SSD and the memory: here the SSD gives about 7 GB/s when it reads
 [specifications](https://support.apple.com/en-us/125405). Expect less from a Mac where they are slower; no other Mac was
 tried yet.
 
-[Turbo mode](#turbo-mode) with the [calibrated matrices](#calibrated-matrices) against `--turbo off --matrices off`.
-The default, `--turbo off` with the matrices, is about as fast as the first column. Four rounds in turns, with other programs open:
+The two [turbo modes](#turbo-mode) against `--turbo off`, all with the [calibrated matrices](#calibrated-matrices). Three rounds in
+turns, with other programs open:
 
-| tokens/s | without | `--turbo on` | |
+| tokens/s | `off` | `on` | `extreme` |
 |---|---|---|---|
-| chat, the likeliest words | 31.3 | 53.5 | +71% |
-| code, the same | 33.0 | 63.2 | +92% |
-| tool calls, the same | 32.1 | 66.9 | +108% |
-| conversation with `--think low`, chooses freely | 28.5 | 51.8 | +82% |
-| summary of a text of 8,000 tokens | 25.5 | 40.6 | +59% |
+| chat, the likeliest words | 26.2 | 47.3 | 49.6 |
+| code, the same | 29.6 | 50.3 | 58.1 |
+| tool calls, the same | 28.1 | 50.3 | 69.9 |
+| conversation with `--think low`, chooses freely | 25.8 | 45.4 | 54.1 |
+| summary of a text of 8,000 tokens | 22.8 | 40.0 | 45.6 |
 
-Reading a question takes as long as before. With it, whole answers came 1.6 times as fast, and the summary 1.2 times.
-The most memory was 7.6 GB instead of 7.8 in all of this, and 7.3 for short questions. A word takes 0.22 J instead of 0.32.
+Reading a question takes as long as before. With it, whole answers in a conversation came 1.6 times as fast with `on` and 1.8 times with
+`extreme`, and the summary 1.3 and 1.4 times. That is for answers of the same length: with thinking, `extreme` [writes
+more](#turbo-mode). The most memory was 7.9 GB in all of this. A word takes 0.27 J with `on` and 0.22 J with `extreme` instead of 0.32.
 Without turbo mode and without the [steady clock](#how-it-works), which rests on battery, it takes 0.18: so on battery turbo
 mode probably costs more energy, but that was not measured there. Whether the screen of the Mac stays
 as smooth was not measured.
@@ -359,18 +360,36 @@ thinking at `high` were not compared, so 8 stays the default.
 
 ### Turbo mode
 
-It makes the words of an answer come faster. It is off by default: set `turbo` to `on` in the [settings](#settings), or write
-`/turbo on` in a conversation. The frame around the question then says `turbo mode on`. Prompts are read as without it. In
-`dotori settings`, under "Turbo mode in detail", each part has a switch of its own.
+It makes the words of an answer come faster. It is off by default: set `turbo` to `on` or `extreme` in the
+[settings](#settings), or write `/turbo on` or `/turbo extreme` in a conversation. The frame around the question then says
+`turbo mode on` or `extreme turbo mode on`. Prompts are read as without it.
 
-**What it costs:** an answer is no longer exactly what the model with all 8 experts would say, and with "Prefer what is
-here" it depends a little on what was said before. In our tests that made answers no worse: on 482 questions turbo mode was
-about as good ([below](#calibrated-matrices)), and it put about as many foreign words into Korean answers (4.7 in 1,000 letters, against 5.0 with all
-8 experts and 7.2 in version 0.4.0). `--turbo-experts 8` stays closer to the model and is less fast.
+| `turbo` | experts for a word | good for |
+|---|---|---|
+| `off` | 8 | on battery, where it probably takes the least energy |
+| `on` | 8 | all else, above all with thinking and with `dotori pi` |
+| `extreme` | 5 | short answers without thinking |
 
-![Two time lines of the GPU while it makes one word. Without turbo mode it stops in every layer between choosing the experts and running 8 of them, and some come from the SSD. With turbo mode it does not stop, runs 5 experts, nearly all of them from memory, and guesses the next words faster. That gives 1.6 to 2.1 times the words a second.](https://raw.githubusercontent.com/sciencemj/dotori/main/assets/turbo.en.svg)
+**Why there are two:** 5 experts make each word faster, but the model then goes on more often where a thought could end. We had it
+read three of its own thoughts again: at the 11 places where it might have ended, the chance that it does was 63% with turbo mode off,
+62% with `on` and 39% with `extreme`. So long thoughts get longer. Eight questions with thinking at `high`, one answer each, so chance
+has a large part in it:
 
-The numbers in the picture are those of the table:
+| | tokens in all | time in all | not finished after 16,000 tokens |
+|---|---|---|---|
+| `off` | 14,810 | 9 min 15 s | 0 |
+| `on` | 20,234 | 7 min 19 s | 0 |
+| `extreme` | 26,555 | 8 min 18 s | 1 |
+
+**What else it costs:** with "Prefer what is here" an answer depends a little on what was said before. With `extreme` it is
+also no longer what the model with all 8 experts would say. In our tests that made answers no worse: on 482 questions without
+thinking `extreme` was about as good ([below](#calibrated-matrices)), and it put about as many foreign words into Korean answers (4.7 in
+1,000 letters, against 5.0 with all 8 experts and 7.2 in version 0.4.0).
+
+![Two time lines of the GPU while it makes one word. Without turbo mode it stops in every layer between choosing the experts and running 8 of them, and some come from the SSD. With extreme turbo mode it does not stop, runs 5 experts, nearly all of them from memory, and guesses the next words faster. That gives 1.9 to 2.5 times the words a second.](https://raw.githubusercontent.com/sciencemj/dotori/main/assets/turbo.en.svg)
+
+The picture shows `extreme`. Its numbers are those of the table. 1 to 4 count in both modes, and `dotori settings` has a
+switch for each under "Turbo mode in detail":
 
 | | setting | default | what it does | the answers |
 |---|---|---|---|---|
@@ -378,7 +397,7 @@ The numbers in the picture are those of the table:
 | 2 | `turbo_nearby` | on | experts in memory count a little more when a layer chooses, so fewer come from the SSD | a little different |
 | 3 | `turbo_short` | on | guesses at the next words come from the 40,960 most common words and all Korean ones | the same |
 | 4 | `turbo_trims` | on | the GPU starts sooner, and the next layer's experts are guessed with smaller numbers | the same |
-| 5 | `turbo_experts` | 5 | how many experts of a layer work on a word: 5, 6 or 8. The model was trained with 8, and without the [matrices](#calibrated-matrices) all 8 work | different below 8 |
+| 5 | `turbo` | off | with `extreme` 5 experts of a layer work on a word. The model was trained with 8, and without the [matrices](#calibrated-matrices) all 8 work | different |
 
 "The same" is apart from rounding. With `turbo_nearby` an answer also depends a little on what was said before it, because that
 decides which experts are in memory. With `--turbo-nearby off` it does not.
@@ -401,10 +420,10 @@ rest of turbo mode works.
 
 dotori also downloads a file with better versions of the matrices that every word uses, 1.6 GB, and takes them instead of
 those of the model, with and without turbo mode. They were rounded to 4 bits once more from
-Qwen's original, this time so that the errors cancel out on real texts. In turbo mode they make up for
+Qwen's original, this time so that the errors cancel out on real texts. In extreme turbo mode they make up for
 much of what fewer than 8 experts cost. With 5 experts these tests came out about the same:
 
-| | `--turbo off --matrices off` | `--turbo on` |
+| | `--turbo off --matrices off` | `--turbo extreme` |
 |---|---|---|
 | maths in English and Korean, and Python: 482 questions | 448 right | 444 right |
 | of these 300 in Korean | 274 | 268 |

@@ -344,9 +344,9 @@ STEPS = {
     "Length of a conversation": "How much the model remembers of a conversation, with its answers. "
     "1,000 tokens are about two pages of English.",
     "Thinking": "How long the model thinks before it answers. In a conversation /think changes it.",
-    "Turbo mode": "Answers come 1.6 to 2.1 times as fast, less with a model folder of your own. "
-    "Fewer experts work on each word: in our tests nearly as many answers were right (444, not 448 "
-    "of 482), but odd words may slip in more often. In a conversation /turbo changes it.",
+    "Turbo mode": "On makes words come 1.7 to 1.8 times as fast, with all 8 experts. Extreme "
+    "makes it 1.9 to 2.5 times with only 5, but then the model thinks longer, so it is best for "
+    "short answers without thinking. In a conversation /turbo changes it.",
     "All set": "\n\n`dotori settings` changes this later. `dotori serve` is for other programs.",
 }
 LENGTHS = {16000: "a long chat", 64000: "about 120 pages", 128000: "about 250 pages"}
