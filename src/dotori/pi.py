@@ -89,6 +89,8 @@ def run(args: Any) -> int:
     if running := there(args):
         print(f"Using the dotori that runs at {host(args)}:{args.port}, with its settings.")
         args.context = running
+    if not find_spec("PIL"):
+        print('pi gets no pictures: for them start it with uvx "dotori[pictures]" pi')
     with nullcontext() if running else serving(args):
         # Before what the user gave, which counts where both say something.
         flags = ["--extension", str(EXTENSION), "--model", f"dotori/{MODEL}"]
