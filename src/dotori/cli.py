@@ -11,6 +11,7 @@ import time
 from collections import defaultdict
 from collections.abc import Callable, Iterable, Iterator
 from ctypes import CDLL, c_uint64
+from importlib.util import find_spec
 from pathlib import Path
 from typing import Any
 
@@ -485,6 +486,10 @@ def main() -> None:
 
     if args.command == "pi" and not shutil.which("pi"):
         sys.exit("The coding agent pi is not installed: https://pi.dev says how.")
+    if args.picture and not find_spec("PIL"):  # said before the model is downloaded and opened
+        from dotori.pictures import NO_PILLOW
+
+        sys.exit(NO_PILLOW)
 
     new = args.command in ("chat", "pi") and not args.model and not settings.path().exists()
     if args.command == "setup" or (new and on_screen):

@@ -26,6 +26,7 @@ import mlx.core as mx
 import mlx.nn as nn
 import numpy as np
 
+NO_PILLOW = 'pictures need Pillow: start dotori with uvx "dotori[pictures]"'
 PATCH, MERGE = 16, 2  # the model looks at squares of 16 pixels, and 2 x 2 of them are one token
 SIDE = PATCH * MERGE
 SMALLEST, MOST = 64, 2048  # tokens of a picture; it is made larger or smaller to fit
@@ -48,7 +49,7 @@ class Picture:
         try:
             from PIL import Image, ImageOps
         except ImportError:
-            raise ValueError('pictures need Pillow: install "dotori[pictures]"') from None
+            raise ValueError(NO_PILLOW) from None
         if data[4:8] == b"ftyp" and data[8:12] in HEIF:
             data = jpeg(data)
         try:

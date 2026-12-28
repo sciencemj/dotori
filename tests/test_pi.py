@@ -18,6 +18,7 @@ from test_server import Engine, Tokenizer, end, start  # noqa: E402
 
 from dotori import cli, pi, settings  # noqa: E402
 from dotori.cli import arguments, for_pi  # noqa: E402
+from dotori.pictures import Picture  # noqa: E402
 from dotori.server import Brain, Server  # noqa: E402
 
 PI = """#!{python}
@@ -172,3 +173,28 @@ def test_without_pi_nothing_is_opened(monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setattr(cli, "model_folder", lambda _: pytest.fail("opened"))
     with pytest.raises(SystemExit, match="https://pi.dev"):
         cli.main()
+
+
+def test_without_pillow_a_command_is_named(
+    fake: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+):
+    monkeypatch.setitem(sys.modules, "PIL", None)
+    monkeypatch.setattr(cli, "find_spec", lambda _: None)
+    monkeypatch.setattr(pi, "find_spec", lambda _: None)
+    with pytest.raises(ValueError, match="uvx"):
+        Picture.open(b"")
+
+    monkeypatch.setattr(sys, "argv", ["dotori", "--picture", "a.jpg", "What?"])
+    monkeypatch.setattr(sys, "platform", "darwin")
+    monkeypatch.setattr(cli.platform, "machine", lambda: "arm64")
+    monkeypatch.setattr(cli, "model_folder", lambda _: pytest.fail("opened"))
+    with pytest.raises(SystemExit, match="uvx"):
+        cli.main()
+
+    server = start(Tokenizer(), Engine)
+    try:
+        assert pi.run(of(port=server.server_port)) == 3
+    finally:
+        end(server)
+    assert 'uvx "dotori[pictures]" pi' in capsys.readouterr().out
+    assert json.loads(fake.read_text())[1]["models"][0]["input"] == ["text"]
