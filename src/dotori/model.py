@@ -79,16 +79,8 @@ MEMORY: Any = mx.fast.metal_kernel(
 )
 
 
-# Attention where every question reads only its own blocks of 4 tokens, from the keys and values as
-# they are stored. So it takes the same time after any text, and no memory on the way. A thread
-# group has one question for the heads that share keys and values. It takes 512 tokens at a time:
-# first each thread compares some of them with the question, then each adds up 4 of the numbers of
-# the answer, together with another one that takes every second token.
-READ: Any = mx.fast.metal_kernel(
-    name="qwen4_read",
-    input_names=["q", "k", "ks", "kb", "v", "vs", "vb", "blocks", "start", "scale"],
-    output_names=["y"],
-    header="""
+# Four numbers of a key or value as they are stored, before scale and bias.
+FOUR = """
         template <int BITS, int D, typename W>
         inline float4 four(const device W* w, uint row, uint i) {
             if constexpr (BITS == 16) {
@@ -101,13 +93,11 @@ READ: Any = mx.fast.metal_kernel(
                 return float4(uint4(x, x >> 4, x >> 8, x >> 12) & 15);
             }
         }
-    """,
-    source="""
-        constexpr uint FOURS = D / 4, GROUPS = D / 64, THREADS = 2 * FOURS, MANY = 512;
-        const uint me = thread_position_in_threadgroup.x, half_ = me / FOURS, mine = me % FOURS;
-        const uint ask = threadgroup_position_in_grid.y, kv = threadgroup_position_in_grid.z;
-        const uint S = q_shape[2], M = blocks_shape[1], first = kv * k_shape[2];
-        const int at = int(start) + int(ask);
+"""
+
+# The start of a thread group that compares one question with MANY tokens for the heads that share
+# keys and values: the question, and the sum of each 64 of its numbers, which the bias is for.
+ASK = """
         threadgroup float4 Q[HEADS][FOURS];
         threadgroup float all[HEADS][GROUPS], score[HEADS][MANY], high[HEADS][THREADS / 32];
         for (uint i = me; i < HEADS * FOURS; i += THREADS) {
@@ -122,7 +112,27 @@ READ: Any = mx.fast.metal_kernel(
             all[i / GROUPS][i % GROUPS] = a.x + a.y + a.z + a.w;
         }
         threadgroup_barrier(mem_flags::mem_threadgroup);
-        float top[HEADS], sum[HEADS];
+"""
+
+# Attention where every question reads only its own blocks of 4 tokens, from the keys and values as
+# they are stored. So it takes the same time after any text, and no memory on the way. A thread
+# group has one question for the heads that share keys and values. It takes 512 tokens at a time:
+# first each thread compares some of them with the question, then each adds up 4 of the numbers of
+# the answer, together with another one that takes every second token.
+READ: Any = mx.fast.metal_kernel(
+    name="qwen4_read",
+    input_names=["q", "k", "ks", "kb", "v", "vs", "vb", "blocks", "start", "scale"],
+    output_names=["y"],
+    header=FOUR,
+    source="""
+        constexpr uint FOURS = D / 4, GROUPS = D / 64, THREADS = 2 * FOURS, MANY = 512;
+        const uint me = thread_position_in_threadgroup.x, half_ = me / FOURS, mine = me % FOURS;
+        const uint ask = threadgroup_position_in_grid.y, kv = threadgroup_position_in_grid.z;
+        const uint S = q_shape[2], M = blocks_shape[1], first = kv * k_shape[2];
+        const int at = int(start) + int(ask);
+"""
+    + ASK
+    + """        float top[HEADS], sum[HEADS];
         float4 out[HEADS];
         for (uint h = 0; h < HEADS; h++) {
             top[h] = -INFINITY;
@@ -198,6 +208,141 @@ READ: Any = mx.fast.metal_kernel(
         }
     """,
 )
+
+# The same for the few questions of a pass. READ has a thread group a question, too few to keep the
+# GPU busy: here each takes MANY of its tokens, and JOIN puts the parts together. That needs memory
+# for each part, so it is not for many questions. `stat`: a part's highest score, and the sum of its
+# weights.
+READ_PART: Any = mx.fast.metal_kernel(
+    name="qwen4_read_part",
+    input_names=["q", "k", "ks", "kb", "v", "vs", "vb", "blocks", "start", "scale"],
+    output_names=["out", "stat"],
+    header=FOUR,
+    source="""
+        constexpr uint FOURS = D / 4, GROUPS = D / 64, THREADS = 2 * FOURS;
+        const uint me = thread_position_in_threadgroup.x, half_ = me / FOURS, mine = me % FOURS;
+        const uint part = threadgroup_position_in_grid.x, parts = threadgroups_per_grid.x;
+        const uint ask = threadgroup_position_in_grid.y, kv = threadgroup_position_in_grid.z;
+        const uint S = q_shape[2], M = blocks_shape[1], first = kv * k_shape[2];
+        const uint from = part * MANY, count = min(uint(MANY), M * 4 - from);
+        const int at = int(start) + int(ask);
+    """
+    + ASK
+    + """
+        float most[HEADS];
+        for (uint h = 0; h < HEADS; h++) most[h] = -INFINITY;
+        for (uint t = me; t < count; t += THREADS) {
+            const uint token = blocks[ask * M + (from + t) / 4] * 4 + t % 4;
+            const bool there = int(token) <= at;
+            float a[HEADS];
+            for (uint h = 0; h < HEADS; h++) a[h] = there ? 0 : -INFINITY;
+            for (uint g = 0; there && g < GROUPS; g++) {
+                const uint row = first + token;
+                float b[HEADS];
+                for (uint h = 0; h < HEADS; h++) b[h] = 0;
+                for (uint p = g * 16; p < g * 16 + 16; p++) {
+                    const float4 x = four<BITS, D>(k, row, p);
+                    for (uint h = 0; h < HEADS; h++) b[h] += dot(Q[h][p], x);
+                }
+                float s = 1, z = 0;
+                if (BITS < 16) {
+                    s = float(ks[row * GROUPS + g]);
+                    z = float(kb[row * GROUPS + g]);
+                }
+                for (uint h = 0; h < HEADS; h++) a[h] += s * b[h] + z * all[h][g];
+            }
+            for (uint h = 0; h < HEADS; h++) {
+                score[h][t] = a[h];
+                most[h] = max(most[h], a[h]);
+            }
+        }
+        for (uint h = 0; h < HEADS; h++) high[h][me / 32] = simd_max(most[h]);
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+        float top[HEADS], sum[HEADS];
+        float4 o[HEADS];
+        for (uint h = 0; h < HEADS; h++) {
+            top[h] = -INFINITY;
+            for (uint i = 0; i < THREADS / 32; i++) top[h] = max(top[h], high[h][i]);
+            sum[h] = 0;
+            o[h] = 0;
+        }
+        for (uint t = half_; t < count; t += 2) {
+            if (score[0][t] == -INFINITY) continue;
+            const uint row = first + blocks[ask * M + (from + t) / 4] * 4 + t % 4;
+            float4 x = four<BITS, D>(v, row, mine);
+            if (BITS < 16) {
+                const uint g = row * GROUPS + mine / 16;
+                x = x * float(vs[g]) + float(vb[g]);
+            }
+            for (uint h = 0; h < HEADS; h++) {
+                const float w = fast::exp(score[h][t] - top[h]);
+                sum[h] += w;
+                o[h] += w * x;
+            }
+        }
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+        for (uint h = 0; half_ && h < HEADS; h++) {
+            Q[h][mine] = o[h];
+            if (mine == 0) all[h][0] = sum[h];
+        }
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+        for (uint h = 0; !half_ && h < HEADS; h++) {
+            const uint to = ((kv * HEADS + h) * S + ask) * parts + part;
+            const float4 x = o[h] + Q[h][mine];
+            for (uint i = 0; i < 4; i++) out[to * D + mine * 4 + i] = x[i];
+            if (mine == 0) {
+                stat[to * 2] = top[h];
+                stat[to * 2 + 1] = sum[h] + all[h][0];
+            }
+        }
+    """,
+)
+JOIN: Any = mx.fast.metal_kernel(
+    name="qwen4_join",
+    input_names=["out", "stat"],
+    output_names=["y"],
+    source="""
+        const uint parts = out_shape[1], D = out_shape[2];
+        const uint d = thread_position_in_grid.x, row = thread_position_in_grid.y;
+        const auto its = stat + row * parts * 2;  // MLX puts few numbers elsewhere
+        float top = -INFINITY, sum = 0, a = 0;
+        for (uint p = 0; p < parts; p++) top = max(top, its[p * 2]);
+        for (uint p = 0; p < parts; p++) {
+            if (its[p * 2] == -INFINITY) continue;
+            const float w = fast::exp(its[p * 2] - top);
+            sum += w * its[p * 2 + 1];
+            a += w * out[(row * parts + p) * D + d];
+        }
+        y[row * D + d] = T(a / sum);
+    """,
+)
+PART = 128  # tokens
+
+
+def read_few(
+    q: mx.array, k: list[mx.array], v: list[mx.array], best: mx.array, start: int, bits: int
+) -> mx.array:
+    """What the questions q (1, heads, S, d), the first at the token `start`, find in the blocks
+    `best` (S, blocks) of the keys and values, as `Qwen4.keep` stores them."""
+    (_, heads, S, d), kv, parts = q.shape, k[0].shape[1], -(-best.shape[1] * 4 // PART)
+    none = [mx.zeros(1)] * 2 if bits == 16 else []  # no scales
+    out = READ_PART(
+        inputs=[q, *k, *none, *v, *none, best, start, d**-0.5],
+        template=[("D", d), ("BITS", bits), ("HEADS", heads // kv), ("MANY", PART)],
+        grid=(d // 2 * parts, S, kv),
+        threadgroup=(d // 2, 1, 1),
+        output_shapes=[(heads * S, parts, d), (heads * S, parts, 2)],
+        output_dtypes=[mx.float32] * 2,
+    )
+    return JOIN(
+        inputs=out,
+        template=[("T", q.dtype)],
+        grid=(d, heads * S, 1),
+        threadgroup=(min(d, 256), 1, 1),
+        output_shapes=[q.shape],
+        output_dtypes=[q.dtype],
+    )[0]
+
 
 # The answers of a token's experts, weighed and added up: x (rows, d), where each token's rows are,
 # their shares. In steps of its own MLX takes 0.2 GB on the way and as long as for the experts.
@@ -662,14 +807,19 @@ class Qwen4:
         s[5] = s[2], s[4], r
         n += S
         scale = self.hd**-0.5
-        if n <= self.budget:
+
+        def whole(q: mx.array, n: int) -> mx.array:
+            """The answers from all of the first n tokens, of which the last ones ask."""
             return mx.fast.scaled_dot_product_attention(
                 q,
                 self.kept(s[0], slice(n)),
                 self.kept(s[1], slice(n)),
                 scale=scale,
-                mask="causal" if S > 1 else None,
+                mask="causal" if q.shape[2] > 1 else None,
             )
+
+        if n <= self.budget:
+            return whole(q, n)
         blocks = n // r
         if new := blocks - s[4]:
             mean = (
@@ -689,19 +839,11 @@ class Qwen4:
         if S > FEW:  # MLX holds all that a calculation needs until the calculation is done
             mx.eval([a for a in s[:4] if a is not None])
         best = choose(iq[0], s[3][0, :blocks], n - S, self.budget // r, r)
-        out: list[mx.array] = []
         if S <= FEW:
-            for a in range(S):
-                read = best[a, :, None] * r + mx.arange(r)
-                rows = mx.minimum(read.reshape(-1), n - 1)
-                k, v = self.kept(s[0], rows), self.kept(s[1], rows)
-                fits = read.reshape(1, 1, 1, -1) <= n - S + a
-                out.append(
-                    mx.fast.scaled_dot_product_attention(
-                        q[:, :, a : a + 1], k, v, scale=scale, mask=fits
-                    )
-                )
-            return mx.concatenate(out, axis=2)
+            # those within the budget as if they came alone, or guesses would change the answer
+            c = max(self.budget - (n - S), 0)
+            out = read_few(q[:, :, c:], s[0], s[1], best[c:], n - S + c, self.kv_bits)
+            return mx.concatenate([whole(q[:, :, :c], n - S + c), out], axis=2) if c else out
         none = [mx.zeros(1)] * 2 if self.kv_bits == 16 else []  # no scales
         return READ(
             inputs=[q, *s[0], *none, *s[1], *none, best, n - S, scale],
