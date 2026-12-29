@@ -608,7 +608,7 @@ def test_words_are_chosen_as_qwen_recommends_unless_told_otherwise(
     def sampler(temperature: float, top_p: float, top_k: int) -> None:
         chosen.append((temperature, top_p))
 
-    monkeypatch.setattr("mlx_lm.sample_utils.make_sampler", sampler)
+    monkeypatch.setattr("dotori.lm.kernel_sampler", sampler)
     client.ask(reasoning_effort="high")
     client.ask(reasoning_effort="none")
     client.ask(reasoning_effort="none", temperature=0.2)
