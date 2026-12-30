@@ -1,5 +1,6 @@
 """What connects the engine to mlx-lm, on the tiny model of test_engine.py."""
 
+import math
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from copy import deepcopy
@@ -13,6 +14,7 @@ mx = pytest.importorskip("mlx.core")
 
 import numpy as np  # noqa: E402
 from mlx_lm.generate import generate_step  # noqa: E402
+from mlx_lm.sample_utils import make_sampler  # noqa: E402
 from test_engine import tiny  # noqa: E402
 
 from dotori import lm  # noqa: E402
@@ -77,6 +79,49 @@ def test_words_under_the_floor_are_chosen_only_where_all_are():
     assert chosen(0.1, 0.5, 0.3, 0.12, 0.08) == {0, 1, 2}
     assert chosen(0.4, 0.3, 0.3, 0.2, 0.2) == {0, 1, 2, 3}  # none is that likely
     assert lm.chooser(0, 0.95, 0, 0.1)(mx.log(mx.array([[0.2, 0.8]]))).item() == 1
+
+
+@pytest.mark.parametrize("top_k", [1, 20, 64])
+@pytest.mark.parametrize("top_p", [0.95, 0.3, 1.0])
+@pytest.mark.parametrize("dtype", [mx.bfloat16, mx.float32])
+def test_the_kernel_leaves_the_words_that_mlx_lm_leaves(
+    monkeypatch: pytest.MonkeyPatch, top_k: int, top_p: float, dtype: Any
+):
+    """With the same chances. In bfloat16 many words are equally likely; of those at the edge of
+    `top_k` either way may take any."""
+    left: list[Any] = []
+    monkeypatch.setattr(mx.random, "categorical", lambda x: left.append(x) or mx.argmax(x, axis=-1))
+    rng = np.random.default_rng(top_k)
+    # mlx-lm compiles its last step, which would keep the replaced function
+    last = "mlx_lm.sample_utils.categorical_sampling"
+    monkeypatch.setattr(last, lambda x, t: mx.random.categorical(x / t))
+    for words in (70, 257, 50_001):
+        for ahead in (0, 6, 12):
+            x = rng.normal(size=(1, words)).astype(np.float32)
+            x[0, rng.integers(0, words, 9)] += ahead
+            x = mx.array(x).astype(dtype)
+            x = x - mx.logsumexp(x, axis=-1, keepdims=True)
+            for seen in (x, mx.where(x < math.log(0.01), -mx.inf, x)):
+                if seen.max().item() == -np.inf:
+                    continue
+                left.clear()
+                word = lm.kernel_sampler(0.7, top_p, top_k)(seen)
+                other = make_sampler(0.7, top_p, top_k=top_k)(seen.astype(mx.float32))
+                mine, theirs = (np.array(a.astype(mx.float32))[0] for a in left)
+                assert mine.shape == (top_k,)
+                mine, theirs = (np.sort(a[a > -np.inf])[::-1] for a in (mine, theirs))
+                assert np.allclose(mine, theirs, atol=1e-5)
+                assert word.shape == other.shape and seen[0, word.item()] == seen[0, other.item()]
+
+
+def test_the_kernel_finds_the_likeliest_words_wherever_they_are():
+    rng = np.random.default_rng(0)
+    for words in (20, 31, 256, 248_320):
+        x = rng.permutation(words).astype(np.float32)[None] / words
+        x = np.concatenate([x, np.sort(x), -np.sort(-x)])
+        ids, best = lm.likeliest(mx.array(x), 20)
+        assert (np.array(ids) == np.argsort(-x, axis=-1)[:, :20]).all()
+        assert (np.array(best) == -np.sort(-x, axis=-1)[:, :20]).all()
 
 
 def test_mlx_lm_gets_the_same_words_from_it_in_any_thread(tmp_path: Path):

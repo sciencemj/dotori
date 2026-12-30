@@ -15,6 +15,7 @@ import json
 import os
 import struct
 import threading
+import time
 from collections.abc import Callable, Iterator
 from contextlib import closing
 from copy import deepcopy
@@ -32,6 +33,7 @@ if not mx.metal.is_available():
 
 from dotori import blocks  # noqa: E402
 from dotori import engine as qwen4_engine  # noqa: E402
+from dotori import model as qwen4_model  # noqa: E402
 from dotori import pack as qwen4_pack  # noqa: E402
 
 D, HIDDEN, EXPERTS, LAYERS, STREAMS = 128, 64, 16, 8, 2
@@ -309,10 +311,12 @@ def test_a_long_text_in_pieces_does_not_change_a_bit(
 
 
 @pytest.mark.parametrize("bits", [16, 8, 4])
-def test_each_question_of_a_long_text_reads_just_its_own_blocks(bits: int):
+@pytest.mark.parametrize("S", [300, 4, 3, 1])  # up to FEW are read by other kernels
+def test_each_question_of_a_long_text_reads_just_its_own_blocks(bits: int, S: int):
     """Against the same in float32 with a mask, in the shapes of the real model."""
-    m, n, S = object.__new__(qwen4_engine.Qwen4), 700, 300
+    m, n = object.__new__(qwen4_engine.Qwen4), 700
     m.kv_bits, m.heads, m.kv, m.hd, m.block, m.budget = bits, 16, 2, 256, 4, 256
+    mx.random.seed(S)  # rarely two blocks fit equally well, and either is right
     m.ih, m.id, m.rope = 4, 128, {"dims": 64, "traditional": False, "base": 1e7}
 
     def some(*shape: int) -> Any:
@@ -336,6 +340,24 @@ def test_each_question_of_a_long_text_reads_just_its_own_blocks(bits: int):
         want = mx.softmax(mx.where(mx.array(there), score, -mx.inf), axis=-1) @ v
         assert mx.abs(said - want).max() < 0.01 * mx.abs(want).max()
         assert mx.abs(said - want).mean() < 0.005 * mx.abs(want).mean()
+
+
+@pytest.mark.parametrize("bits", [16, 8, 4])
+def test_few_questions_get_the_same_answer_each_time(bits: int):
+    """A race between threads would show only once in a while: see tests/test_blocks.py."""
+    mx.random.seed(5)
+    d, n, S, M = 256, 2100, 3, 513
+    m = object.__new__(qwen4_engine.Qwen4)
+    m.kv_bits = bits
+    k, v = (m.keep(None, 0, mx.random.normal((1, 2, n, d), dtype=mx.bfloat16)) for _ in range(2))
+    q = mx.random.normal((1, 16, S, d), dtype=mx.bfloat16)
+    best = mx.broadcast_to(mx.arange(M, dtype=mx.uint32), (S, M))
+    want = qwen4_model.read_few(q, k, v, best, n - S, bits)
+    assert mx.isfinite(want).all()
+    end, wrong = time.monotonic() + float(os.environ.get("DOTORI_SECONDS", "1")), 0
+    while time.monotonic() < end:
+        wrong += mx.any(qwen4_model.read_few(q, k, v, best, n - S, bits) != want).item()
+    assert wrong == 0
 
 
 def test_adding_up_the_experts_answers_rounds_as_mlx_does(engine: qwen4_engine.Engine):

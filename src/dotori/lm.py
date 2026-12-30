@@ -152,6 +152,88 @@ def other_than(words: list[int], said: int) -> Processor:
     return process
 
 
+# The K highest of x (rows, n) and where they are, the highest first. A SIMD group looks at 32 at
+# once and skips those below its own K-th, nearly all; one thread puts the lists of all together.
+# Of equal ones at the end any may be taken.
+LIKELIEST: Any = mx.fast.metal_kernel(
+    name="qwen4_likeliest",
+    input_names=["x"],
+    output_names=["ids", "best"],
+    source="""
+        const uint n = x_shape[1], me = thread_position_in_threadgroup.x, lane = me % 32;
+        const uint group = me / 32, groups = threads_per_threadgroup.x / 32;
+        const uint row = threadgroup_position_in_grid.y;
+        threadgroup float high[8 * K];
+        threadgroup uint who[8 * K];
+        float v[K];
+        uint w[K];
+        for (uint i = 0; i < K; i++) {
+            v[i] = -INFINITY;
+            w[i] = 0;
+        }
+        for (uint i = group * 32; i < n; i += groups * 32) {
+            const uint at = i + lane;
+            float a = at < n ? float(x[row * n + at]) : -INFINITY;
+            while (simd_any(a > v[K - 1])) {
+                const float most = simd_max(a);
+                const uint from = simd_min(a == most ? lane : 32u);
+                uint p = K - 1;
+                for (; p > 0 && v[p - 1] < most; p--) {
+                    v[p] = v[p - 1];
+                    w[p] = w[p - 1];
+                }
+                v[p] = most;
+                w[p] = i + from;
+                if (lane == from) a = -INFINITY;
+            }
+        }
+        for (uint i = 0; lane == 0 && i < K; i++) {
+            high[group * K + i] = v[i];
+            who[group * K + i] = w[i];
+        }
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+        for (uint i = 0; me == 0 && i < K; i++) {
+            uint b = 0;
+            for (uint j = 1; j < groups * K; j++) if (high[j] > high[b]) b = j;
+            best[row * K + i] = high[b];
+            ids[row * K + i] = who[b];
+            high[b] = -INFINITY;
+        }
+    """,
+)
+MOST = 64  # so many LIKELIEST finds fast
+
+
+def likeliest(x: mx.array, k: int) -> tuple[mx.array, mx.array]:
+    return LIKELIEST(
+        inputs=[x],
+        template=[("K", k)],
+        grid=(256, x.shape[0], 1),
+        threadgroup=(256, 1, 1),
+        output_shapes=[(x.shape[0], k)] * 2,
+        output_dtypes=[mx.uint32, mx.float32],
+    )
+
+
+def kernel_sampler(temperature: float, top_p: float, top_k: int) -> Callable[[mx.array], mx.array]:
+    """mlx-lm's sampler with the same chances for each word, for a `top_k` up to MOST. That one
+    sorts the whole vocabulary twice for each word."""
+
+    def pick(logprobs: mx.array) -> mx.array:
+        ids, best = likeliest(logprobs, top_k)
+        if 0 < top_p < 1:
+            chances = mx.exp(best)
+            above = mx.cumsum(chances, axis=-1, inclusive=False)
+            whole = mx.exp(logprobs.astype(mx.float32)).sum(axis=-1, keepdims=True)
+            # those as likely as the last one stay too
+            last = mx.where(above < top_p * whole, best, mx.inf).min(axis=-1, keepdims=True)
+            best = mx.where(best < last, -mx.inf, best)
+        at = mx.random.categorical(best * (1 / temperature))
+        return mx.take_along_axis(ids, at[..., None], axis=-1)[..., 0]
+
+    return pick
+
+
 def chooser(
     temperature: float, top_p: float, top_k: int, floor: float = 0
 ) -> Callable[[mx.array], mx.array]:
@@ -159,7 +241,8 @@ def chooser(
     is that likely, it chooses among all, as without a floor."""
     from mlx_lm.sample_utils import make_sampler
 
-    pick = make_sampler(temperature, top_p, top_k=top_k)
+    quick = temperature and 0 < top_k <= MOST and mx.metal.is_available()
+    pick = (kernel_sampler if quick else make_sampler)(temperature, top_p, top_k=top_k)
     if not floor:
         return pick
 
