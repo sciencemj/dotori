@@ -854,7 +854,7 @@ class Talk(Burrow[None]):
             if self.args.squirrel == "on":
                 yield Squirrel()
         yield Question(
-            placeholder="Ask, or: /continue /clear /picture FILE text /think /turbo /settings /exit"
+            placeholder="Ask, or: /continue /clear /save /picture /think /turbo /settings /exit"
         )
         yield Static(id="ground")
         yield Static("⏎ send   ^J new line   esc stop   ↑ last question   ^D quit", id="hints")
@@ -924,6 +924,11 @@ class Talk(Burrow[None]):
             self.chat.switch(turbo)
         if turbo_mode(self.chat.engine) == before:  # `look` tells what is new
             yield "note", before
+
+    def store(self, name: str) -> Iterator[tuple[str, str]]:
+        from dotori.cli import store
+
+        yield "note", store(self.chat, name)
 
     def ask(self, text: str) -> Iterator[tuple[str, str]]:
         from dotori.cli import dropped
@@ -999,6 +1004,8 @@ class Talk(Burrow[None]):
             self.thread.submit(self.work, lambda: self.think(effort))
         elif (turbo := value_of("/turbo", text)) is not None:
             self.thread.submit(self.work, lambda: self.switch(turbo))
+        elif (name := value_of("/save", text)) is not None:
+            self.thread.submit(self.work, lambda: self.store(name))
         else:
             self.thread.submit(self.work, lambda: self.ask(text))
 

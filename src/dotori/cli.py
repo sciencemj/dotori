@@ -27,6 +27,10 @@ DRAFT = "mtp.safetensors"  # the part that guesses words
 MATRICES = "matrices.safetensors", "matrices"
 # what follows /picture: a file, as a terminal writes it when one is dropped there, and a question
 PICTURE = re.compile(r"""('[^']+'|"[^"]+"|(?:\\.|[^\s\\])+)\s*(.*)""", re.DOTALL)
+# a block of code in an answer: what is before it in its lines, the code, and its end if it has one
+CODE = re.compile(
+    r"^([ \t]*)(`{3,}|~{3,})[^`\n]*\n(.*?)(?:^[ \t]*\2[ \t]*$|(\Z))", re.DOTALL | re.MULTILINE
+)
 PI_CONTEXT = 128_000  # an agent reads many files: `context` with pi where the user has set none
 GREY, PLAIN = ("\033[90m", "\033[0m") if sys.stdout.isatty() else ("", "")
 
@@ -453,7 +457,7 @@ def for_pi(given: list[str]) -> tuple[list[str], list[str] | None]:
 
 
 def value_of(command: str, line: str) -> str | None:
-    """What /think or /turbo is to be set to, "" if it is only asked for; None: the line is not that
+    """What stands behind /think, /turbo or /save, "" if nothing does; None: the line is not that
     command."""
     first, _, rest = line.partition(" ")
     return rest.strip() if first == command else None
@@ -467,8 +471,36 @@ def dropped(line: str) -> tuple[list[str], str]:
     if not (found := PICTURE.match(rest.strip())):
         raise ValueError("write /picture FILE question")
     file, question = found.groups()
-    file = file[1:-1] if file[0] in "'\"" else re.sub(r"\\(.)", r"\1", file)
-    return [file], question
+    return [unquoted(file)], question
+
+
+def unquoted(file: str) -> str:
+    """The name of a file as a terminal writes it."""
+    return file[1:-1] if file[0] in "'\"" else re.sub(r"\\(.)", r"\1", file)
+
+
+def store(chat: Chat, name: str) -> str:
+    """Writes the code of the last answer, or all of an answer without code, into a new file. Gives
+    what to tell the user. Never over another file: the name may be a slip."""
+    if not name:
+        raise ValueError("write /save FILE")
+    if not chat.messages:
+        raise ValueError("There is no answer yet.")
+    text, file = chat.messages[-1]["content"], Path(unquoted(name)).expanduser().absolute()
+    what, blocks = "the whole answer, which has no block of code", list(CODE.finditer(text))
+    if blocks:
+        block = max(blocks, key=lambda b: len(b[3]))
+        text, what = re.sub(f"^{block[1]}", "", block[3], flags=re.MULTILINE), "the code"
+        if len(blocks) > 1:
+            what = f"the longest of {len(blocks)} blocks of code"
+        if block[4] is not None:
+            what += ", which is not complete: the answer ended within it"
+    try:
+        with file.open("x", encoding="utf-8") as f:
+            f.write(text.rstrip("\n") + "\n")
+    except FileExistsError:
+        raise ValueError(f"{file} is there already. Choose another name.") from None
+    return f"Saved {what}: {file}"
 
 
 def main() -> None:
@@ -540,6 +572,9 @@ def main() -> None:
                 if question == "/clear":
                     chat.clear()
                     print(f"{GREY}A new conversation.{PLAIN}\n")
+                    continue
+                if (name := value_of("/save", question)) is not None:
+                    print(f"{GREY}{store(chat, name)}{PLAIN}\n")
                     continue
                 if question == "/continue":
                     raise ValueError("/continue works on the screen only: start dotori by itself.")
