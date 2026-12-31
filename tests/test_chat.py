@@ -258,6 +258,53 @@ def test_a_drawing_opens_in_the_browser(monkeypatch: pytest.MonkeyPatch):
     assert 'viewBox="0 0 2 9"' in svg and 'xmlns="http://www.w3.org/2000/svg"' in svg
 
 
+def test_the_code_of_the_last_answer_goes_into_a_new_file(tmp_path: Path):
+    page = "<!DOCTYPE html>\n<p>\n  도토리\n</p>"
+    chat = Chat(
+        f"Here:\n\n```html\n{page}\n```\n\nOpen it:\n\n```bash\nopen a.html\n```",
+        "1. So:\n   ````md\n   ```\n   a\n     b\n   ```\n   ````",
+        "```js\nlet a =",
+        "Only words.",
+        think="off",
+    )
+    with pytest.raises(ValueError, match="no answer yet"):
+        cli.store(chat, "a.html")
+    for name, code, told in (
+        ("a.html", page, "longest of 2"),
+        ("'b c.md'", "```\na\n  b\n```", "the code: "),
+        ("d.js", "let a =", "not complete"),
+        ("e.txt", "Only words.", "whole answer"),
+    ):
+        list(chat.ask([], "Write"))
+        quote = "'" * name.startswith("'")
+        file = tmp_path / name.strip("'")
+        said = cli.store(chat, f"{quote}{file}{quote}")
+        assert told in said and said.endswith(str(file))
+        assert file.read_text() == code + "\n"
+    with pytest.raises(ValueError, match="there already"):
+        cli.store(chat, str(tmp_path / "a.html"))
+    assert (tmp_path / "a.html").read_text() == page + "\n"
+    with pytest.raises(ValueError, match="/save FILE"):
+        cli.store(chat, "")
+
+
+def test_save_on_the_screen(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.chdir(tmp_path)
+    chat = Chat("```\nx\n```", think="off")
+
+    async def use(screen: Talk, pilot: Any) -> None:
+        for question in ("Write", "/save x.py", "/save no/x.py"):
+            screen.question.insert(question)
+            await pilot.press("enter")
+            await until(lambda: not screen.busy and not screen.question.text)
+            await pilot.pause(0.1)
+        assert f"Saved the code: {tmp_path / 'x.py'}" in say(screen, ".note").replace("\n", "")
+        assert "No such file" in say(screen, ".note") and len(chat.messages) == 2
+
+    on_screen(lambda: chat, use)
+    assert (tmp_path / "x.py").read_text() == "x\n"
+
+
 def test_a_broken_file_does_not_hide_the_other_conversations(conversations: Path):
     pixels = np.arange(12, dtype=np.uint8).reshape(2, 2, 3)
     parts = [

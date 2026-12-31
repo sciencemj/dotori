@@ -66,6 +66,10 @@ dotori never deletes them, so remove the ones you don't want to keep. Questions 
 The model also sees what it thought before its earlier answers, as Qwen recommends. This fills up the conversation sooner.
 When space runs short, the oldest thoughts are dropped first. Set `keep_thoughts` to `off` to drop all of them.
 
+`/save game.html` writes the code of the last answer into a new file in the folder where you started dotori. If the answer
+has several blocks of code it takes the longest, and if it has none, the whole answer. It never overwrites a file. The model
+cannot create files by itself here; for that, use [pi](#the-coding-agent-pi).
+
 In a conversation, `/think high` changes how much the model thinks from the next answer on, and `/think` shows the current
 level. After a change, the next question makes the model read the whole conversation again. `/turbo on`, `/turbo extreme`
 and `/turbo off` switch [turbo mode](#turbo-mode) for this conversation, and `/turbo` shows the current mode. `/settings`
